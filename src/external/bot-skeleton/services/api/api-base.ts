@@ -84,7 +84,7 @@ class APIBase {
         this.current_auth_subscriptions = [];
     };
 
-    onsocketopen() {
+    onsocketopen = () => {
         setConnectionStatus(CONNECTION_STATUS.OPENED);
 
         // Reset reconnection attempts on successful connection
@@ -151,7 +151,7 @@ class APIBase {
         }
     }
 
-    onsocketclose() {
+    onsocketclose = () => {
         setConnectionStatus(CONNECTION_STATUS.CLOSED);
         this.reconnectIfNotConnected();
     }
@@ -173,14 +173,17 @@ class APIBase {
                 ApiHelpers.disposeInstance();
                 setConnectionStatus(CONNECTION_STATUS.CLOSED);
                 this.api.disconnect();
-                this.api.connection.removeEventListener('open', this.onsocketopen.bind(this));
-                this.api.connection.removeEventListener('close', this.onsocketclose.bind(this));
+                this.api.connection.removeEventListener('open', this.onsocketopen);
+                this.api.connection.removeEventListener('close', this.onsocketclose);
             }
 
             this.api = await generateDerivApiInstance();
 
-            this.api?.connection.addEventListener('open', this.onsocketopen.bind(this));
-            this.api?.connection.addEventListener('close', this.onsocketclose.bind(this));
+            this.api?.connection.addEventListener('open', this.onsocketopen);
+            this.api?.connection.addEventListener('close', this.onsocketclose);
+            // A reused singleton may already be open, in which case its open
+            // event has already fired and cannot initialize the React shell.
+            if (this.api?.connection.readyState === 1) this.onsocketopen();
 
             // Store the current account ID used for this WebSocket connection
             // This will be used to check if we need to regenerate the connection when the tab becomes active
@@ -196,7 +199,15 @@ class APIBase {
         const hasAccountID = V2GetActiveAccountId();
 
         if (!this.has_active_symbols && !hasAccountID) {
-            this.active_symbols_promise = this.getActiveSymbols().then(() => undefined);
+            // Retain the rejection for consumers but attach a handler immediately:
+            // a failed initial request must not become an unhandled rejection or
+            // permanently poison subsequent retries.
+            const request = this.getActiveSymbols();
+            this.active_symbols_promise = request;
+            request.catch(error => {
+                console.warn('[APIBase] Initial market data request failed:', error);
+                if (this.active_symbols_promise === request) this.active_symbols_promise = null;
+            });
         }
 
         this.initEventListeners();

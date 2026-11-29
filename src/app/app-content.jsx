@@ -38,6 +38,10 @@ const PreviewBranding =
 const AppContent = observer(() => {
     const [is_api_initialized, setIsApiInitialized] = React.useState(false);
     const [is_loading, setIsLoading] = React.useState(true);
+    const [workspace_ready, setWorkspaceReady] = React.useState(false);
+    const workspace_ready_ref = React.useRef(false);
+    const [bootstrap_error, setBootstrapError] = React.useState('');
+    const [retry_generation, setRetryGeneration] = React.useState(0);
 
     const store = useStore();
     const { app, transactions, common, client } = store;
@@ -142,52 +146,60 @@ const AppContent = observer(() => {
         });
     };
 
-    const changeActiveSymbolLoadingState = () => {
-        init();
-
-        const retrieveActiveSymbols = () => {
-            const { active_symbols } = ApiHelpers.instance;
-
-            active_symbols.retrieveActiveSymbols(true).then(() => {
-                setIsLoading(false);
-            });
-        };
-
-        if (ApiHelpers?.instance?.active_symbols) {
-            retrieveActiveSymbols();
-        } else {
-            // This is a workaround to fix the issue where the active symbols are not loaded immediately
-            // when the API is initialized. Should be replaced with RxJS pubsub
-            const intervalId = setInterval(() => {
-                if (ApiHelpers?.instance?.active_symbols) {
-                    clearInterval(intervalId);
-                    retrieveActiveSymbols();
-                }
-            }, 1000);
-        }
-    };
+    // The shell must remain usable if the broker is slow or offline. Trading
+    // and Blockly are not started until their market data has actually loaded.
+    useEffect(() => {
+        const timer = window.setTimeout(() => {
+            setIsLoading(false);
+            if (!workspace_ready_ref.current) setBootstrapError(current => current || 'Market connection is taking longer than expected. Trading is unavailable until it reconnects.');
+        }, 5000);
+        return () => window.clearTimeout(timer);
+    }, []);
 
     useEffect(() => {
-        if (is_api_initialized) {
-            init();
-            setIsLoading(true);
-            if (!client.is_logged_in) {
-                changeActiveSymbolLoadingState();
+        if (connectionStatus !== CONNECTION_STATUS.OPENED) return;
+        let cancelled = false;
+        const timer = window.setTimeout(() => {
+            if (!cancelled) {
+                setIsLoading(false);
+                setBootstrapError('Market data is taking longer than expected. Trading is unavailable until it loads.');
             }
-        }
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [is_api_initialized]);
+        }, 5000);
 
-    React.useEffect(() => {
-        if (client.is_logged_in && is_api_initialized) {
-            changeActiveSymbolLoadingState();
-        }
+        const prepareWorkspace = async () => {
+            try {
+                init();
+                const activeSymbols = ApiHelpers.instance?.active_symbols;
+                if (!activeSymbols) throw new Error('Market data service is unavailable');
+                await activeSymbols.retrieveActiveSymbols(true);
+                if (activeSymbols.has_initialization_error || !activeSymbols.active_symbols?.length) {
+                    throw new Error('No market data was returned');
+                }
+                if (!cancelled) {
+                    workspace_ready_ref.current = true;
+                    setWorkspaceReady(true);
+                    setBootstrapError('');
+                    setIsLoading(false);
+                }
+            } catch (error) {
+                console.error('[AppContent] Failed to prepare market data:', error);
+                if (!cancelled) {
+                    setIsLoading(false);
+                    setBootstrapError('Unable to load market data. Trading is unavailable; retry the connection.');
+                }
+            } finally {
+                window.clearTimeout(timer);
+            }
+        };
+        void prepareWorkspace();
+        return () => { cancelled = true; window.clearTimeout(timer); };
+        // Rebuild/retry when a connection or account changes, without hiding
+        // an already-rendered shell or destroying an existing Blockly workspace.
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [is_api_initialized, client.loginid]);
+    }, [connectionStatus, client.loginid, retry_generation]);
 
     React.useEffect(() => {
         let is_mounted = true;
-
         const initApi = async () => {
             try {
                 await api_base.init();
@@ -195,26 +207,28 @@ const AppContent = observer(() => {
                 console.error('[AppContent] Failed to initialize API:', error);
                 if (is_mounted) {
                     setIsLoading(false);
-                    common.setError(true, {
-                        header: localize('Connection error'),
-                        message: localize('API connection not available. Please refresh and try again.'),
-                        should_show_refresh: true,
-                        redirect_label: localize('Refresh'),
-                        redirectOnClick: () => window.location.reload(),
-                        should_clear_error_on_click: true,
-                        should_redirect: false,
-                    });
+                    setBootstrapError('Unable to connect to the market. Trading is unavailable; retry the connection.');
                 }
             }
         };
-
-        initApi();
-
-        return () => {
-            is_mounted = false;
-        };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        void initApi();
+        return () => { is_mounted = false; };
     }, []);
+
+    const retryConnection = () => {
+        setBootstrapError('Reconnecting to market data… Trading remains unavailable until it is ready.');
+        if (connectionStatus === CONNECTION_STATUS.OPENED) {
+            // A failed helper can retain an unresolved initialisation promise.
+            // Recreate it only before Blockly has started using it.
+            if (!workspace_ready) ApiHelpers.disposeInstance();
+            setRetryGeneration(value => value + 1);
+        } else {
+            Promise.resolve(api_base.init(true)).catch(error => {
+                console.error('[AppContent] Reconnection failed:', error);
+                setBootstrapError('Unable to connect to the market. Trading is unavailable; retry the connection.');
+            });
+        }
+    };
 
     if (common?.error) return null;
 
@@ -232,11 +246,17 @@ const AppContent = observer(() => {
                     <ThemeProvider theme={is_dark_mode_on ? 'dark' : 'light'}>
                         <AppDialogProvider>
                             <AppDialogBridge />
-                            <BlocklyLoading />
+                            {workspace_ready && <BlocklyLoading />}
                             <div className='bot-dashboard bot' data-testid='dt_bot_dashboard'>
+                                {(bootstrap_error || connectionStatus === CONNECTION_STATUS.CLOSED) && (
+                                    <div className='workspace-connection-warning' role='status'>
+                                        <span>{bootstrap_error || 'Market connection lost. Trading is unavailable until it reconnects.'}</span>
+                                        <button type='button' onClick={retryConnection}>Retry</button>
+                                    </div>
+                                )}
                                 <Audio />
                                 <Main />
-                                <BotBuilder />
+                                {workspace_ready && <BotBuilder />}
                                 <BotStopped />
                                 <TransactionDetailsModal />
                                 <ToastContainer

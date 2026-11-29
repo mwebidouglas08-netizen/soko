@@ -5,7 +5,7 @@ import { notification_message } from '@/components/bot-notification/bot-notifica
 import { generateOAuthURL, isSafari, mobileOSDetect, standalone_routes } from '@/components/shared';
 import { contract_stages, TContractStage } from '@/constants/contract-stage';
 import { run_panel } from '@/constants/run-panel';
-import { ErrorTypes, MessageTypes, observer, unrecoverable_errors } from '@/external/bot-skeleton';
+import { api_base, ApiHelpers, ErrorTypes, MessageTypes, observer, unrecoverable_errors } from '@/external/bot-skeleton';
 import { getSelectedTradeType } from '@/external/bot-skeleton/scratch/utils';
 import { soundService } from '@/services/sound-service';
 import { voiceService } from '@/services/voice-service';
@@ -163,6 +163,18 @@ export default class RunPanelStore {
     };
 
     onRunButtonClick = async () => {
+        // The shell may be visible before market data or Blockly has loaded.
+        // Never start a strategy until the broker connection and workspace exist.
+        const symbols = ApiHelpers.instance?.active_symbols;
+        if (
+            !this.core.common.is_socket_opened ||
+            api_base.api?.connection?.readyState !== WebSocket.OPEN ||
+            !window.Blockly?.derivWorkspace ||
+            !symbols?.is_initialised || symbols.has_initialization_error || !symbols.active_symbols?.length
+        ) {
+            this.showErrorMessage('The market connection or trading workspace is not ready. Please reconnect and try again.');
+            return;
+        }
         let timer_counter = 1;
         if (window.sendRequestsStatistic) {
             performance.clearMeasures();

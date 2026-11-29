@@ -22,7 +22,7 @@ execution, and dashboard/tutorials.
 
 ## Step 2: Configure `.env`
 
-Copy `.env.example` to `.env` and fill in your values. The repository no longer ships a partner-specific `.env.production`; set the deployment variables in your hosting environment:
+Copy `.env.example` to `.env` and fill in your values. For this deployment, `.env.production` contains public partner identifiers; hosting environment variables may override them. Never put secret keys in that file:
 
 ```bash
 cp .env.example .env

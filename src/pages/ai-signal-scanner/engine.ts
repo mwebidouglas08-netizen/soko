@@ -15,12 +15,16 @@ export interface Profile {
 export interface Market {
     symbol: string;
     displayName: string;
+    market: string;
+    submarket: string;
     pipSize?: number;
 }
 
 export interface Candidate {
     symbol: string;
     marketName: string;
+    market: string;
+    submarket: string;
     profile: Profile;
     finalScore: number;
     reasons: string[];
@@ -62,39 +66,6 @@ export const PROFILES: Record<StrategyId, Profile[]> = {
 
 export const TICK_OPTIONS = [500, 1000, 3000, 5000];
 export const MEDALS = ['\uD83E\uDD47', '\uD83E\uDD48', '\uD83E\uDD49'];
-
-/** Log lines streamed into the terminal while the scan runs. */
-export const ANALYSIS_LOGS = [
-    '[INFO] Extracting digit / momentum patterns...',
-    '[INFO] Running streak exhaustion analysis...',
-    '[INFO] Building transition matrix...',
-    '[INFO] Scoring pattern memory (3-gram)...',
-    '[INFO] Computing entropy and stability...',
-    '[INFO] Calculating heuristic score...',
-    '[SUCCESS] Ranking candidate markets...',
-];
-
-/** Random console lines that make up the scrolling matrix background. */
-const NOISE_LINES = [
-    '[INFO] Connecting to server... [OK]',
-    '[INFO] Authenticating API key... [OK]',
-    '[WARNING] Unstable connection detected...',
-    '[ERROR] Connection timeout. Retrying...',
-    '[INFO] Fetching market data... [OK]',
-    '[INFO] Analysing Volatility Index...',
-    '[SUCCESS] Data stream established...',
-    '[SECURITY] Encryption enabled...',
-    '[INFO] Predicting next digit...',
-    '[WARNING] High market volatility detected...',
-    '[INFO] Compiling results...',
-    '[INFO] Data transmission complete...',
-];
-
-/** One 100-row block of random console noise (the page background text). */
-export const makeNoiseBlock = (): string =>
-    Array.from({ length: 100 }, () =>
-        Array.from({ length: 10 }, () => NOISE_LINES[Math.floor(Math.random() * NOISE_LINES.length)]).join(' ')
-    ).join('\n');
 
 export const clamp01 = (value: number, lo = 0, hi = 1): number => Math.min(hi, Math.max(lo, value));
 
@@ -227,7 +198,7 @@ export const scoreOutcome = (
             .map(value => (value === 'up' ? '\u2191' : value === 'down' ? '\u2193' : value))
             .join(', ')}`,
     ];
-    if (streak >= 4) reasons.push(`${profile.label} streak exhausted (${streak} in a row)`);
+    if (streak >= 4) reasons.push(`${profile.label} occurred ${streak} times in a row (not a prediction)`);
     if (longRun >= 0.6) reasons.push(`Long-run contrarian indicator: ${(100 * longRun).toFixed(1)}`);
     if (momentum >= 0.55) reasons.push('Momentum agrees');
     else if (momentum <= 0.45) reasons.push('Momentum against (contrarian signal)');
@@ -279,8 +250,8 @@ const setVariableBoolean = (doc: Document, variable: string, value: boolean): vo
 /** Build the signal bot strategy XML for the winning market/contract. */
 export const buildBotXml = (best: Candidate, params: BotParams, template: string): string => {
     const doc = new DOMParser().parseFromString(template, 'text/xml');
-    setField(doc, 'MARKET_LIST', 'synthetic_index');
-    setField(doc, 'SUBMARKET_LIST', 'random_index');
+    setField(doc, 'MARKET_LIST', best.market);
+    setField(doc, 'SUBMARKET_LIST', best.submarket);
     setField(doc, 'SYMBOL_LIST', best.symbol);
     setField(doc, 'TRADETYPECAT_LIST', best.profile.category === 'rise_fall' ? 'callput' : 'digits');
     setField(

@@ -628,6 +628,18 @@ export class OUBotEngine {
         if (!this.running || this.state.dryRun || !isAuthorized() || (!isDemoAccount(currentLoginId()) && !this.state.config.allowLiveTrading)) { releaseQuote(quote); return; }
         this.setStatus('buying', `Submitting order: ${opp.direction} ${opp.barrier} on ${opp.displayName}`);
         const buy = await executeBuyFresh(quote, stake, () => requestQuote(quoteReq), (freshQuote) => (active || (assessEdge(opp.empiricalProb, freshQuote.payout, stake, cfg.limits.minExpectedValue).expectedValuePct >= cfg.limits.minExpectedValue && freshQuote.payout / stake >= cfg.limits.minPayoutRatio)) && this.running && this.generation === orderGeneration && isAuthorized() && currentLoginId() === orderLogin && currentSocket() === orderSocket && (isDemoAccount(orderLogin) || this.state.config.allowLiveTrading) && !this.state.dryRun);
+        if (buy.outcomeUnknown) {
+            const pending: TradeRecord = { ...record, stage: 'submitted', error: buy.error };
+            this.update({
+                trades: [pending, ...this.state.trades],
+                openTrade: pending,
+                risk: { ...this.state.risk, openPositions: this.state.risk.openPositions + 1 },
+            });
+            this.stop();
+            this.setStatus('error', 'Buy outcome unknown. Check broker transactions before restarting.');
+            this.logEvent('error', 'Buy outcome unknown; no automatic retry. Reconcile with the broker before restarting.', { symbol: opp.symbol });
+            return;
+        }
         if (buy.error || buy.contractId === undefined) {
             this.update({
                 trades: [{ ...record, stage: 'rejected', error: buy.error, closedAt: Date.now() }, ...this.state.trades],
@@ -654,7 +666,8 @@ export class OUBotEngine {
         const meta = this.symbols.find(x => x.symbol === opp.symbol);
         const settlement = await monitorUntilSettled(buy.contractId, meta?.pipSize ?? 2);
         if ('error' in settlement) {
-            if (this.running) this.setStatus('scanning', `Settlement pending: ${settlement.error}`);
+            this.stop();
+            this.setStatus('error', `Settlement pending: ${settlement.error}. Check the broker before restarting.`);
             this.logEvent('error', `Settlement pending for #${buy.contractId}: ${settlement.error}`, { contractId: buy.contractId });
             return;
         }

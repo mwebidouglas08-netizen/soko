@@ -262,6 +262,12 @@ export class HubSession {
             } finally {
                 releaseQuote(quote);
             }
+            if (buy.outcomeUnknown) {
+                this.unresolvedPosition = true;
+                this.stop('Buy outcome unknown. Check broker transactions before trading again.');
+                this.log('Buy outcome unknown. Check broker transactions before trading again.');
+                return null;
+            }
             if (buy.error || !buy.contractId) {
                 this.log(`Trade error: ${buy.error || 'buy failed'}`);
                 return null;
@@ -275,6 +281,7 @@ export class HubSession {
                 settlementTimeoutMs(duration, 't')
             );
             if ('error' in settle) {
+                this.stop('Settlement unknown. Check the broker before trading again.');
                 this.log(`Settlement error: ${settle.error}`);
                 return null;
             }

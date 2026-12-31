@@ -375,6 +375,8 @@ export interface BuyResult {
      *  retry this can differ from the payout on the original quote. */
     payout?: number;
     error?: string;
+    /** The request may have reached the broker; do not retry or assume rejection. */
+    outcomeUnknown?: boolean;
 }
 export const executeBuy = async (quote: ProposalQuote, amount: number): Promise<BuyResult> => {
     // Buy at the price Deriv just quoted (basis is always `stake`, so ask_price
@@ -393,16 +395,31 @@ export const executeBuy = async (quote: ProposalQuote, amount: number): Promise<
     if (quote.currency && currency && quote.currency !== currency) {
         return { error: `Quote currency ${quote.currency} does not match account currency ${currency}` };
     }
-    const { data, error } = await buyContract(quote.id, price);
-    if (error) return { error: detailText(error) || 'Buy failed' };
+    let response: ApiResult<any>;
+    try {
+        response = await buyContract(quote.id, price);
+    } catch {
+        return { error: 'Buy response unavailable; check broker transactions before trading again', outcomeUnknown: true };
+    }
+    const { data, error } = response;
+    if (error) {
+        // Broker error codes can establish rejection. A transport error or
+        // timeout cannot establish whether the broker received the buy.
+        const unknown = response.transportError || !error.code || ['RequestFailed', 'RequestTimeout', 'NoConnection'].includes(error.code);
+        return { error: detailText(error) || 'Buy response unavailable', ...(unknown ? { outcomeUnknown: true } : {}) };
+    }
     const b = data?.buy;
-    if (!b) return { error: 'Empty buy response' };
+    if (!b) return { error: 'Buy response missing; check broker transactions before trading again', outcomeUnknown: true };
     const contractId = Number(b.contract_id);
     const transactionId = Number(b.transaction_id);
     const buyPrice = Number(b.buy_price);
     const payout = Number(b.payout);
-    if (!Number.isFinite(contractId)) return { error: 'No contract_id in buy response' };
-    const result: BuyResult = { contractId, transactionId, buyPrice };
+    if (!Number.isSafeInteger(contractId) || contractId <= 0) {
+        return { error: 'Buy response has no valid contract ID; check broker transactions before trading again', outcomeUnknown: true };
+    }
+    const result: BuyResult = { contractId };
+    if (Number.isSafeInteger(transactionId) && transactionId > 0) result.transactionId = transactionId;
+    if (Number.isFinite(buyPrice) && buyPrice > 0) result.buyPrice = buyPrice;
     if (Number.isFinite(payout) && payout > 0) result.payout = payout;
     return result;
 };
@@ -488,7 +505,7 @@ export const executeBuyFresh = async (
         attempt = fresh.quote;
     }
     const first = await buyOnce(attempt);
-    if (!first.error) return first;
+    if (!first.error || first.outcomeUnknown) return first;
     if (!isRetryableBuyError(first.error)) {
         return { error: explainBuyFailure(first.error, amount) };
     }
@@ -502,7 +519,7 @@ export const executeBuyFresh = async (
         };
     }
     const second = await buyOnce(fresh.quote);
-    if (!second.error) return second;
+    if (!second.error || second.outcomeUnknown) return second;
     return { error: explainBuyFailure(second.error, amount) };
 };
 

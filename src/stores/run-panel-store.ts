@@ -168,6 +168,8 @@ export default class RunPanelStore {
         const symbols = ApiHelpers.instance?.active_symbols;
         if (
             !this.core.common.is_socket_opened ||
+            !api_base.is_authorized ||
+            !this.core.client.loginid || api_base.account_id !== this.core.client.loginid ||
             api_base.api?.connection?.readyState !== WebSocket.OPEN ||
             !window.Blockly?.derivWorkspace ||
             !symbols?.is_initialised || symbols.has_initialization_error || !symbols.active_symbols?.length

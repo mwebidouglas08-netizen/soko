@@ -65,15 +65,12 @@ export const MEDALS = ['\uD83E\uDD47', '\uD83E\uDD48', '\uD83E\uDD49'];
 
 /** Log lines streamed into the terminal while the scan runs. */
 export const ANALYSIS_LOGS = [
-    '[INFO] Connecting to Deriv WebSocket... OK',
-    '[INFO] Authenticating session token... OK',
-    '[SECURITY] Encrypting channel (TLS 1.3)... OK',
     '[INFO] Extracting digit / momentum patterns...',
     '[INFO] Running streak exhaustion analysis...',
     '[INFO] Building transition matrix...',
     '[INFO] Scoring pattern memory (3-gram)...',
     '[INFO] Computing entropy and stability...',
-    '[INFO] Fusing Bayesian confidence...',
+    '[INFO] Calculating heuristic score...',
     '[SUCCESS] Ranking candidate markets...',
 ];
 
@@ -102,6 +99,7 @@ export const makeNoiseBlock = (): string =>
 export const clamp01 = (value: number, lo = 0, hi = 1): number => Math.min(hi, Math.max(lo, value));
 
 export const toPrice = (value: unknown): number | null => {
+    if (typeof value !== 'number' && (typeof value !== 'string' || !value.trim())) return null;
     const n = Number(value);
     return Number.isFinite(n) ? n : null;
 };
@@ -230,12 +228,12 @@ export const scoreOutcome = (
             .join(', ')}`,
     ];
     if (streak >= 4) reasons.push(`${profile.label} streak exhausted (${streak} in a row)`);
-    if (longRun >= 0.6) reasons.push(`Long-term distribution favors ${profile.label}`);
+    if (longRun >= 0.6) reasons.push(`Long-run contrarian indicator: ${(100 * longRun).toFixed(1)}`);
     if (momentum >= 0.55) reasons.push('Momentum agrees');
     else if (momentum <= 0.45) reasons.push('Momentum against (contrarian signal)');
-    reasons.push(`Historical probability ${(100 * shortTerm).toFixed(1)}%`);
+    reasons.push(`Smoothed historical frequency ${(100 * shortTerm).toFixed(1)}% (not a forecast)`);
     if (carry !== null) {
-        reasons.push(carry >= 0.7 ? 'Confidence stable across scans' : 'Confidence unstable — treat with caution');
+        reasons.push(carry >= 0.7 ? 'Score stable across scans' : 'Score unstable — treat with caution');
     }
     return { finalScore, reasons };
 };
@@ -295,8 +293,11 @@ export const buildBotXml = (best: Candidate, params: BotParams, template: string
                 : 'overunder'
     );
     setField(doc, 'TYPE_LIST', 'both');
+    setField(doc, 'RESTARTONERROR', 'FALSE');
     setField(doc, 'PURCHASE_LIST', best.profile.contractType);
     if (typeof best.profile.barrier === 'number') {
+        setVariableNumber(doc, 'Initial Prediction', best.profile.barrier);
+        setVariableNumber(doc, 'Recovery Prediction', best.profile.barrier);
         const prediction = doc.querySelector('value[name="PREDICTION"] field[name="NUM"]');
         if (prediction) prediction.textContent = String(best.profile.barrier);
     }

@@ -49,7 +49,7 @@ type TApiBaseApi = {
     };
 } & ReturnType<typeof generateDerivApiInstance>;
 
-class APIBase {
+export class APIBase {
     api: TApiBaseApi | null = null;
     token: string = '';
     account_id: string = '';
@@ -66,11 +66,12 @@ class APIBase {
     active_symbols_promise: Promise<any[] | undefined> | null = null;
     common_store: CommonStore | undefined;
     reconnection_attempts: number = 0;
+    private reconnect_timer: ReturnType<typeof setTimeout> | null = null;
+    private init_promise: Promise<void> | null = null;
 
     // Constants for timeouts - extracted magic numbers for better maintainability
     private readonly ACTIVE_SYMBOLS_TIMEOUT_MS = 10000; // 10 seconds
     private readonly ENRICHMENT_TIMEOUT_MS = 10000; // 10 seconds
-    private readonly MAX_RECONNECTION_ATTEMPTS = 5; // Maximum number of reconnection attempts before session reset
 
     unsubscribeAllSubscriptions = () => {
         this.current_auth_subscriptions?.forEach(subscription_promise => {
@@ -90,6 +91,8 @@ class APIBase {
 
         // Reset reconnection attempts on successful connection
         this.reconnection_attempts = 0;
+        if (this.reconnect_timer) clearTimeout(this.reconnect_timer);
+        this.reconnect_timer = null;
 
         const currentClientStore = globalObserver.getState('client.store');
         if (currentClientStore) {
@@ -160,6 +163,20 @@ class APIBase {
     }
 
     async init(force_create_connection = false) {
+        if (this.init_promise) {
+            if (!force_create_connection) return this.init_promise;
+            // Login/account changes must not reuse an in-flight public connection.
+            try { await this.init_promise; } catch { /* retry below */ }
+            return this.init(true);
+        }
+        const task = this.initializeConnection(force_create_connection);
+        this.init_promise = task;
+        try { await task; } finally {
+            if (this.init_promise === task) this.init_promise = null;
+        }
+    }
+
+    private async initializeConnection(force_create_connection = false) {
         this.toggleRunButton(true);
 
         if (this.api) {
@@ -189,6 +206,7 @@ class APIBase {
             // A reused singleton may already be open, in which case its open
             // event has already fired and cannot initialize the React shell.
             if (this.api?.connection.readyState === 1) this.onsocketopen();
+            else if (this.api?.connection.readyState > 1) this.onsocketclose();
 
             // Store the current account ID used for this WebSocket connection
             // This will be used to check if we need to regenerate the connection when the tab becomes active
@@ -220,7 +238,7 @@ class APIBase {
         if (this.time_interval) clearInterval(this.time_interval);
         this.time_interval = null;
 
-        chart_api.init(force_create_connection);
+        await chart_api.init(this.api);
     }
 
     getConnectionStatus() {
@@ -250,29 +268,17 @@ class APIBase {
     }
 
     reconnectIfNotConnected = () => {
-        if (this.api?.connection?.readyState && this.api?.connection?.readyState > 1) {
-            this.reconnection_attempts += 1;
-
-            if (this.reconnection_attempts >= this.MAX_RECONNECTION_ATTEMPTS) {
-                // Reset reconnection counter
-                this.reconnection_attempts = 0;
-
-                // Properly handle logout through the API
-                setIsAuthorized(false);
-                setAccountList([]);
-                setAuthData(null);
-
-                // Clear necessary storage items
-                localStorage.removeItem('active_loginid');
-                localStorage.removeItem('account_type');
-                localStorage.removeItem('accountsList');
-                localStorage.removeItem('clientAccounts');
-                localStorage.removeItem('auth_info');
-                localStorage.removeItem('deriv_accounts');
-            }
-
-            this.init(true);
-        }
+        const state = this.api?.connection?.readyState;
+        if (state === undefined || state <= 1 || this.reconnect_timer) return;
+        const delay = Math.min(1000 * 2 ** Math.min(this.reconnection_attempts, 5), 30000);
+        this.reconnection_attempts += 1;
+        this.reconnect_timer = setTimeout(() => {
+            this.reconnect_timer = null;
+            void this.init(true).catch(error => {
+                console.warn('[APIBase] Reconnection failed:', error);
+                this.reconnectIfNotConnected();
+            });
+        }, delay);
     };
 
     async authorizeAndSubscribe() {
@@ -386,7 +392,12 @@ class APIBase {
             if (this.has_active_symbols) {
                 this.toggleRunButton(false);
             } else {
-                this.active_symbols_promise = this.getActiveSymbols();
+                const request = this.getActiveSymbols();
+                this.active_symbols_promise = request;
+                request.catch(error => {
+                    console.warn('[APIBase] Market data request after authorization failed:', error);
+                    if (this.active_symbols_promise === request) this.active_symbols_promise = null;
+                });
             }
             this.subscribe();
         } catch (e) {
@@ -448,8 +459,6 @@ class APIBase {
                 throw new Error('No active symbols received from API');
             }
 
-            this.has_active_symbols = true;
-
             // Process active symbols using the dedicated service with fallback
             try {
                 const enrichmentTimeout = new Promise<never>((_, reject) =>
@@ -468,6 +477,7 @@ class APIBase {
                 this.pip_sizes = {};
             }
 
+            this.has_active_symbols = true;
             this.toggleRunButton(false);
             return this.active_symbols;
         } catch (error) {

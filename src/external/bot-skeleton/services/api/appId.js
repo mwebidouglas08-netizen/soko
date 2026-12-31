@@ -7,12 +7,13 @@ import APIMiddleware from './api-middleware';
  */
 let derivApiInstance = null;
 let derivApiPromise = null;
-let currentWebSocketURL = null;
+let generation = 0;
 
 /**
  * Clears the singleton instance (useful for logout or forced reconnection)
  */
 export const clearDerivApiInstance = () => {
+    generation += 1;
     if (derivApiInstance?.connection) {
         try {
             derivApiInstance.connection.close();
@@ -22,7 +23,6 @@ export const clearDerivApiInstance = () => {
     }
     derivApiInstance = null;
     derivApiPromise = null;
-    currentWebSocketURL = null;
 };
 
 /**
@@ -59,63 +59,35 @@ export const generateDerivApiInstance = async (forceNew = false) => {
         return derivApiPromise;
     }
 
-    // Create new instance
-    derivApiPromise = (async () => {
-        try {
-            // Await the async getSocketURL() function
-            const wsURL = await getSocketURL();
-
-            // Check if URL changed (account switch scenario)
-            if (currentWebSocketURL && currentWebSocketURL !== wsURL) {
-                console.log('[DerivAPI] WebSocket URL changed, clearing old instance');
-                clearDerivApiInstance();
-            }
-
-            currentWebSocketURL = wsURL;
-
-            console.log('[DerivAPI] Creating WebSocket connection');
-            const deriv_socket = new WebSocket(wsURL);
-            const deriv_api = new DerivAPIBasic({
-                connection: deriv_socket,
-                middleware: new APIMiddleware({}),
-            });
-
-            // Store the instance immediately (don't wait for connection)
-            derivApiInstance = deriv_api;
-
-            // Set up close handler to clear instance
-            deriv_socket.addEventListener('close', () => {
-                console.log('[DerivAPI] WebSocket connection closed');
-                if (derivApiInstance === deriv_api) {
-                    derivApiInstance = null;
-                    currentWebSocketURL = null;
-                }
-            });
-
-            // Log when connection opens
-            deriv_socket.addEventListener('open', () => {
-                console.log('[DerivAPI] WebSocket connection established');
-            });
-
-            deriv_socket.addEventListener('error', error => {
-                console.error('[DerivAPI] WebSocket connection error:', error);
-            });
-
-            return deriv_api;
-        } catch (error) {
-            console.error('[DerivAPI] Error creating instance:', error);
-            derivApiPromise = null;
-            derivApiInstance = null;
-            throw error;
-        } finally {
-            // Clear the promise after a short delay to allow reuse during concurrent calls
-            setTimeout(() => {
-                derivApiPromise = null;
-            }, 100);
+    // A forced reconnect can overtake a pending OTP lookup. Invalidate the
+    // older attempt so it cannot install a stale account socket afterwards.
+    const attemptGeneration = generation;
+    const promise = (async () => {
+        const wsURL = await getSocketURL();
+        if (attemptGeneration !== generation) {
+            throw new Error('Connection attempt superseded');
         }
+        console.log('[DerivAPI] Creating WebSocket connection');
+        const deriv_socket = new WebSocket(wsURL);
+        const deriv_api = new DerivAPIBasic({
+            connection: deriv_socket,
+            middleware: new APIMiddleware({}),
+        });
+        derivApiInstance = deriv_api;
+        deriv_socket.addEventListener('close', () => {
+            if (derivApiInstance === deriv_api) {
+                derivApiInstance = null;
+            }
+        });
+        return deriv_api;
     })();
-
-    return derivApiPromise;
+    derivApiPromise = promise;
+    try {
+        return await promise;
+    } finally {
+        // An older completion must not clear a newer in-flight request.
+        if (derivApiPromise === promise) derivApiPromise = null;
+    }
 };
 
 export const getLoginId = () => {

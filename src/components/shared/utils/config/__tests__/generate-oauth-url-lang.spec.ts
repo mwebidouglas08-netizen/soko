@@ -54,3 +54,14 @@ describe('generateOAuthURL language', () => {
         expect(buildAuthorizationUrl).toHaveBeenCalledWith(expect.objectContaining({ lang: 'EN' }));
     });
 });
+
+describe('authenticated socket selection', () => {
+    it('does not silently downgrade to a public socket when OTP retrieval fails', async () => {
+        const { getAuthInfo } = await import('@/external/deriv-core');
+        const { DerivWSAccountsService } = await import('@/services/derivws-accounts.service');
+        const { getSocketURL } = await import('../config');
+        (getAuthInfo as jest.Mock).mockReturnValueOnce({ access_token: 'test-token' });
+        (DerivWSAccountsService.getAuthenticatedWebSocketURL as jest.Mock).mockRejectedValueOnce(new Error('OTP failure'));
+        await expect(getSocketURL()).rejects.toThrow('Unable to create an authenticated Deriv connection');
+    });
+});

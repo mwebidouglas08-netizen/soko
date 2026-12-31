@@ -75,7 +75,7 @@ const getDefaultServerURL = () => {
  * 1. Get access token from auth_info (localStorage via vendored deriv-core)
  * 2. Fetch OTP WebSocket URL from DerivWSAccountsService
  *
- * @returns Promise with WebSocket URL or fallback to default server
+ * @returns Public URL for signed-out users; authenticated URL or an error for signed-in users
  */
 export const getSocketURL = async (): Promise<string> => {
     try {
@@ -86,9 +86,9 @@ export const getSocketURL = async (): Promise<string> => {
 
         const wsUrl = await DerivWSAccountsService.getAuthenticatedWebSocketURL(authInfo.access_token);
         return toWebSocketURL(wsUrl);
-    } catch (error) {
-        console.error('[DerivWS] Error in getSocketURL:', error);
-        return getDefaultServerURL();
+    } catch {
+        // Never present a public socket as an authenticated account connection.
+        throw new Error('Unable to create an authenticated Deriv connection. Check your session and try again.');
     }
 };
 

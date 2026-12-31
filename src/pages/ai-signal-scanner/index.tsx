@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useStore } from '@/hooks/useStore';
+import { useApiBase } from '@/hooks/useApiBase';
+import { CONNECTION_STATUS } from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
 import { navigateToHubView } from '@/services/hub-navigation';
-import { voiceService } from '@/services/voice-service';
 import { request } from '@/bot/deriv/api';
 import { TickFeed } from '@/bot/deriv/ticks';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
@@ -30,6 +31,7 @@ import './ai-signal-scanner.scss';
 
 const AISignalScannerPage = () => {
     const { run_panel } = useStore() ?? {};
+    const { connectionStatus } = useApiBase();
 
     const [strategy, setStrategy] = useState<StrategyId>('over_under');
     const [markets, setMarkets] = useState<Market[]>([]);
@@ -43,6 +45,7 @@ const AISignalScannerPage = () => {
     const [results, setResults] = useState<Candidate[]>([]);
     const [loading, setLoading] = useState(false);
     const [configOpen, setConfigOpen] = useState(false);
+    const [launchError, setLaunchError] = useState('');
     const [tick, setTick] = useState<{ price: number | null; digit: number | null; pipSize?: number }>({ price: null, digit: null });
     const watchPip = tick.pipSize ?? markets.find(m => m.symbol === watch)?.pipSize;
     const [params, setParams] = useState<BotParams>({
@@ -50,7 +53,7 @@ const AISignalScannerPage = () => {
         martingale: 2,
         numberOfWins: 4,
         stopLoss: 50,
-        useMartingale: true,
+        useMartingale: false,
     });
 
     const logTimer = useRef<number | null>(null);
@@ -65,8 +68,14 @@ const AISignalScannerPage = () => {
         return () => window.clearInterval(timer);
     }, []);
 
-    // Discover every volatility index once the socket is ready.
+    // Re-run discovery whenever the socket becomes available or reconnects.
     useEffect(() => {
+        if (connectionStatus !== CONNECTION_STATUS.OPENED) {
+            stopRef.current = true;
+            setMarkets([]);
+            setResults([]);
+            return;
+        }
         let cancelled = false;
         (async () => {
             const { data } = await request<any>({ active_symbols: 'brief' }, 20000);
@@ -83,7 +92,7 @@ const AISignalScannerPage = () => {
         return () => {
             cancelled = true;
         };
-    }, []);
+    }, [connectionStatus]);
 
     // Live "Latest Tick" readout for the chosen watch market.
     useEffect(() => {
@@ -213,24 +222,12 @@ const AISignalScannerPage = () => {
                 // eslint-disable-next-line no-empty
             ) {
                 pushLog(
-                    `[WARNING] No market cleared ${confidence}% on pass ${currentPass}. Re-scanning...`
+                    `[WARNING] No market cleared score ${confidence} on pass ${currentPass}. Re-scanning...`
                 );
             }
-            setResults(found.slice(0, 10));
-            if (found.length > 0) {
-                playScanChime();
-                // High-confidence top hit gets a spoken announcement so the
-                // trader hears the opportunity even with the panel minimized.
-                const top = found[0];
-                if (typeof top.finalScore === 'number' && top.finalScore >= 65) {
-                    voiceService.announceScannerHit({
-                        bot: 'AI Signal Scanner',
-                        market: top.marketName,
-                        signal: top.profile.label,
-                        confidence: top.finalScore,
-                    });
-                }
-            }
+            // A disconnect or stop during the last request invalidates its results.
+            setResults(stopRef.current ? [] : found.slice(0, 10));
+            if (!stopRef.current && found.length > 0) playScanChime();
         } finally {
             clearTimers();
             setAnalysing(false);
@@ -240,13 +237,18 @@ const AISignalScannerPage = () => {
 
     const best = results[0] ?? null;
     const openConfig = useCallback(() => {
-        if (best) setConfigOpen(true);
+        if (best) { setLaunchError(''); setConfigOpen(true); }
     }, [best]);
 
     const launchBot = useCallback(async () => {
         if (!best) return;
+        if (run_panel?.is_running || run_panel?.has_open_contract) {
+            setLaunchError('Stop the current bot and resolve any open contract before loading another strategy.');
+            return;
+        }
         const blockly = (window as any).Blockly;
-        if (!blockly?.derivWorkspace) return;
+        if (!blockly?.derivWorkspace) { setLaunchError('Trading workspace is not ready. Reconnect and try again.'); return; }
+        setLaunchError('');
         setLoading(true);
         try {
             const safe = sanitizeParams(params);
@@ -260,6 +262,8 @@ const AISignalScannerPage = () => {
             setResults([]);
             setDone(false);
             setLogs([]);
+        } catch {
+            setLaunchError('Could not load the selected bot. Check the workspace and try again.');
         } finally {
             setLoading(false);
         }
@@ -274,6 +278,7 @@ const AISignalScannerPage = () => {
             </div>
             <div className='signal-ai__container'>
                 <h1>Signal AI</h1>
+                <p>Ranking reflects historical patterns, not a probability of winning. Trading can lose money.</p>
                 <div className='signal-ai__row signal-ai__row--primary'>
                     <div>
                         <label className='signal-ai__label' htmlFor='signal-ai-strategy'>
@@ -337,7 +342,7 @@ const AISignalScannerPage = () => {
                     </div>
                     <div>
                         <label className='signal-ai__label' htmlFor='signal-ai-confidence'>
-                            Min Confidence %
+                            Minimum ranking score
                         </label>
                         <input
                             id='signal-ai-confidence'
@@ -417,7 +422,7 @@ const AISignalScannerPage = () => {
                         )}
                         {!analysing && done && results.length === 0 && (
                             <p className='signal-ai__log-line signal-ai__log-line--red'>
-                                No market cleared the {confidence}% confidence threshold after {pass} pass
+                                No market cleared the {confidence} ranking threshold after {pass} pass
                                 {pass === 1 ? '' : 'es'}. Try again shortly.
                             </p>
                         )}
@@ -429,7 +434,7 @@ const AISignalScannerPage = () => {
                                             <th>Rank</th>
                                             <th>Market</th>
                                             <th>Signal</th>
-                                            <th>Confidence</th>
+                                            <th>Score</th>
                                         </tr>
                                     </thead>
                                     <tbody>
@@ -438,7 +443,7 @@ const AISignalScannerPage = () => {
                                                 <td>{MEDALS[i] ?? i + 1}</td>
                                                 <td>{row.marketName}</td>
                                                 <td>{row.profile.label}</td>
-                                                <td>{row.finalScore}%</td>
+                                                <td>{row.finalScore}/100</td>
                                             </tr>
                                         ))}
                                     </tbody>
@@ -452,7 +457,7 @@ const AISignalScannerPage = () => {
                                         Trade: <strong>{best.profile.label}</strong>
                                     </p>
                                     <p>
-                                        Confidence: <strong>{best.finalScore}%</strong>
+                                        Score: <strong>{best.finalScore}/100</strong>
                                     </p>
                                     <p>Reason:</p>
                                     <ul>
@@ -490,6 +495,8 @@ const AISignalScannerPage = () => {
                 <div className='signal-ai__popup-overlay' onClick={() => !loading && setConfigOpen(false)}>
                     <div className='signal-ai__config-popup' onClick={e => e.stopPropagation()}>
                         <h3>Bot Parameters</h3>
+                        {launchError && <p role='alert'>{launchError}</p>}
+                        <p>Historical ranking is not a win probability. Losses can exceed the stop loss; martingale increases risk. Test on a demo account.</p>
                         <div className='signal-ai__config-body'>
                             <label>
                                 <span>Stake</span>

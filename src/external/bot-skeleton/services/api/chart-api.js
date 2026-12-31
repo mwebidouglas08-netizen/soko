@@ -4,41 +4,22 @@ class ChartAPI {
     api;
     chart_active_symbols = null; // Separate variable for chart-specific symbols
 
-    onsocketclose() {
-        this.reconnectIfNotConnected();
-    }
-
-    init = async (force_create_connection = false) => {
-        if (!this.api || force_create_connection) {
-            if (this.api?.connection) {
-                this.api.disconnect();
-                this.api.connection.removeEventListener('close', this.onsocketclose.bind(this));
-            }
-            this.api = await generateDerivApiInstance();
-            this.api?.connection.addEventListener('close', this.onsocketclose.bind(this));
-
-            // Intercept the send method to filter active_symbols responses for chart
-            // this.interceptApiCalls();
-
-            // Force inject symbols after a short delay to ensure api_base is ready
-            // this.forceInjectSymbols();
-        }
+    // The chart borrows the trading socket. APIBase alone owns its lifetime;
+    // disconnecting it here closes the account connection as well.
+    init = async (connection) => {
+        if (connection) this.api = connection;
+        else if (!this.api) this.api = await generateDerivApiInstance();
         this.getTime();
     };
 
     getTime() {
         if (!this.time_interval) {
             this.time_interval = setInterval(() => {
-                this.api.send({ time: 1 });
+                if (this.api?.connection?.readyState !== WebSocket.OPEN) return;
+                Promise.resolve(this.api.send({ time: 1 })).catch(() => {});
             }, 30000);
         }
     }
-
-    reconnectIfNotConnected = () => {
-        if (this.api?.connection?.readyState && this.api?.connection?.readyState > 1) {
-            this.init(true);
-        }
-    };
 
     // /**
     //  * Intercept API calls to filter active_symbols responses specifically for chart

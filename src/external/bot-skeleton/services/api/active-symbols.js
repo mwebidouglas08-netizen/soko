@@ -43,6 +43,7 @@ export default class ActiveSymbols {
      * }
      */
     async retrieveActiveSymbols(is_forced_update = false) {
+        if (is_forced_update) this.has_initialization_error = false;
         await this.trading_times.initialise();
 
         if (!is_forced_update && this.is_initialised) {

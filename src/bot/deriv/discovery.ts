@@ -9,7 +9,7 @@ const computePipSize = (pip: unknown, quote?: unknown): number => {
     if (typeof quote === 'string' && quote.includes('.')) {
         return quote.length - quote.indexOf('.') - 1;
     }
-    return 2;
+    return -1;
 };
 
 // The Deriv `active_symbols` payload has two shapes depending on endpoint/version.
@@ -72,7 +72,10 @@ export const discoverSyntheticSymbols = async (): Promise<SyntheticSymbol[]> => 
         const symbol = symbolOf(s);
         if (!symbol) continue;
         if (!isSynthetic(s)) continue;
-        const pip = s.pip ?? s.pip_size;
+        const pip = s.pip_size ?? s.pip;
+        const pipSize = computePipSize(typeof pip === 'number' ? pip : Number(pip) || 0);
+        // Do not warm strategy history using guessed digit precision.
+        if (pipSize < 0) continue;
         out.push({
             symbol,
             displayName: displayNameOf(s) || symbol,
@@ -80,7 +83,7 @@ export const discoverSyntheticSymbols = async (): Promise<SyntheticSymbol[]> => 
             submarket: s.submarket || 'synthetic_index',
             category: categorizeSymbol(s),
             pip: typeof pip === 'number' ? pip : Number(pip) || 0,
-            pipSize: computePipSize(typeof pip === 'number' ? pip : Number(pip) || 0, s.spot),
+            pipSize,
             exchangeIsOpen: s.exchange_is_open === 1 || s.exchange_is_open === true,
             isSuspended: s.is_trading_suspended === 1 || s.is_trading_suspended === true,
         });

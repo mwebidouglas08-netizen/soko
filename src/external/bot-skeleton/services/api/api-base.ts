@@ -3,6 +3,7 @@
 import { getAccountId, getAccountType, isDemoAccount, removeUrlParameter } from '@/utils/account-helpers';
 /* [/AI] */
 import CommonStore from '@/stores/common-store';
+import { isVerifiedBalance } from './account-verification';
 import { DerivWSAccountsService } from '@/services/derivws-accounts.service';
 import { TAuthData } from '@/types/api-types';
 import { clearAuthData } from '@/utils/auth-utils';
@@ -152,6 +153,8 @@ class APIBase {
     }
 
     onsocketclose = () => {
+        this.is_authorized = false;
+        setIsAuthorized(false);
         setConnectionStatus(CONNECTION_STATUS.CLOSED);
         this.reconnectIfNotConnected();
     }
@@ -172,12 +175,14 @@ class APIBase {
             if (this.api?.connection) {
                 ApiHelpers.disposeInstance();
                 setConnectionStatus(CONNECTION_STATUS.CLOSED);
-                this.api.disconnect();
+                this.is_authorized = false;
+                setIsAuthorized(false);
                 this.api.connection.removeEventListener('open', this.onsocketopen);
                 this.api.connection.removeEventListener('close', this.onsocketclose);
+                this.api.disconnect();
             }
 
-            this.api = await generateDerivApiInstance();
+            this.api = await generateDerivApiInstance(force_create_connection);
 
             this.api?.connection.addEventListener('open', this.onsocketopen);
             this.api?.connection.addEventListener('close', this.onsocketclose);
@@ -240,7 +245,7 @@ class APIBase {
 
     async createNewInstance(account_id: string) {
         if (this.account_id !== account_id) {
-            await this.init();
+            await this.init(true);
         }
     }
 
@@ -276,8 +281,13 @@ class APIBase {
         this.account_id = getAccountId() || '';
         setIsAuthorizing(true);
 
+        const connection = this.api;
+        const expectedAccountId = this.account_id;
         try {
-            const { balance, error } = await this.api.balance();
+            const { balance, error } = await connection.balance();
+            if (this.api !== connection || connection.connection?.readyState !== 1 || getAccountId() !== expectedAccountId) {
+                return; // An older authorization must not mutate a newer session.
+            }
 
             if (error) {
                 const errorMessage = isBackendError(error)
@@ -289,6 +299,10 @@ class APIBase {
 
                 setIsAuthorizing(false);
                 return { ...error, localizedMessage: errorMessage };
+            }
+
+            if (!isVerifiedBalance(balance, expectedAccountId)) {
+                throw new Error('Unable to verify the active Deriv account and balance');
             }
 
             this.account_info = {

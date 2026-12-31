@@ -305,7 +305,10 @@ export class BulkTraderEngine {
             try {
                 const hist = await getTicksHistory(cfg.symbol, 40);
                 const prices: number[] = hist?.history?.prices?.map((p: any) => Number(p)) || [];
-                this.feed.seed(cfg.symbol, pipSizeDefault(cfg.symbol), prices.filter(p => Number.isFinite(p)));
+                const precision = hist?.history?.pip_size;
+                if (Number.isInteger(precision) && precision >= 0 && precision <= 10) {
+                    this.feed.seed(cfg.symbol, precision, prices.filter(p => Number.isFinite(p)));
+                }
             } catch {
                 // history warm-up is best-effort
             }

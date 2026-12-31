@@ -2,8 +2,7 @@ import { WS_SERVERS, isProduction } from '@/components/shared/utils/config/confi
 
 const historyURL = (): string => {
     const base = isProduction() ? WS_SERVERS.PRODUCTION : WS_SERVERS.STAGING;
-    const appId = process.env.NEXT_PUBLIC_DERIV_APP_ID || '1089';
-    return `${base.replace(/^http/, 'ws')}?app_id=${appId}&l=EN&brand=deriv`;
+    return base.replace(/^http/, 'ws');
 };
 
 const lastDigitOf = (quote: number, pipSize: number): number => {
@@ -66,7 +65,7 @@ export const fetchHistoricalTicks = (
                 }
                 if (Array.isArray(msg.active_symbols)) {
                     const meta = msg.active_symbols.find((item: any) => (item.symbol || item.underlying_symbol) === symbol);
-                    const pip = Number(meta?.pip);
+                    const pip = Number(meta?.pip_size ?? meta?.pip);
                     if (Number.isFinite(pip) && pip > 0) pipSize = Math.max(0, -Math.floor(Math.log10(pip)));
                     ws.send(JSON.stringify({ ticks_history: symbol, count, end: 'latest', style: 'ticks' }));
                     return;
@@ -86,8 +85,9 @@ export const fetchHistoricalTicks = (
                 if (msg.msg_type === 'tick' && typeof msg.tick?.quote === 'number') {
                     const q = msg.tick.quote;
                     if (typeof msg.tick.pip_size === 'number') pipSize = msg.tick.pip_size;
+                    if (!Number.isInteger(pipSize) || pipSize! < 0 || pipSize! > 10) { finish(`Precision unavailable for ${symbol}`); return; }
                     quotes.push(q);
-                    digits.push(lastDigitOf(q, pipSize));
+                    digits.push(lastDigitOf(q, pipSize!));
                     if (digits.length >= count) finish();
                 }
             } catch {

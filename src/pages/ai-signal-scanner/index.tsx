@@ -75,7 +75,7 @@ const AISignalScannerPage = () => {
                 .map((s: any) => ({
                     symbol: s.symbol ?? s.underlying_symbol,
                     displayName: s.display_name ?? s.underlying_symbol_name ?? s.symbol,
-                    pipSize: Number(s.pip) > 0 ? Math.max(0, Math.min(10, -Math.floor(Math.log10(Number(s.pip))))) : undefined,
+                    pipSize: Number(s.pip_size ?? s.pip) > 0 ? Math.max(0, Math.min(10, -Math.floor(Math.log10(Number(s.pip_size ?? s.pip))))) : undefined,
                 }))
                 .filter((m: Market) => !!m.symbol);
             if (!cancelled && list.length) setMarkets(list);

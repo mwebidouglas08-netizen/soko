@@ -163,3 +163,9 @@ Never put `GEMINI_API_KEY` in a `NEXT_PUBLIC_` variable or browser bundle.
 Run `npm run type-check`, `npm test -- --runInBand --coverage=false`, and
 `npm run build` before submitting changes. `prebuild` regenerates the tracked
 brand stylesheet, so check the diff for unintended generated changes.
+
+### Deriv deployment and validation
+
+- Register the exact production callback URL (scheme, host, path, and trailing slash) in the Deriv OAuth app. Set `NEXT_PUBLIC_DERIV_APP_ID` and `NEXT_PUBLIC_DERIV_REDIRECT_URI` to that app and callback in the deployment environment. If the redirect variable is omitted, the app uses the current origin, which must itself be registered. Each preview domain needs a registered callback on that same domain.
+- Authorization-code exchange uses the same-origin Vercel function `/api/deriv-token`; static hosting and the ordinary Rsbuild dev server do not provide this endpoint. Set `NEXT_PUBLIC_DERIV_ENV` consistently for the build and serverless runtime (`production` or `preview`). Do not put client secrets in browser configuration or chat.
+- Before enabling trading, verify login and signup, account selection, live symbols and ticks, proposal/purchase/settlement reconciliation, and disconnection behavior with a Deriv **demo** account in the actual deployed environment. Broker registration, API access and deployment configuration cannot be verified by unit tests. No strategy guarantees profit; historical or paper results do not establish real-money safety.

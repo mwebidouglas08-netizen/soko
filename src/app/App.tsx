@@ -65,6 +65,8 @@ const router = createBrowserRouter(
                     </ErrorBoundary>
                 }
             />
+            <Route path='callback' element={<ErrorBoundary><AppRoot /></ErrorBoundary>} />
+            <Route path='dashboard' element={<ErrorBoundary><AppRoot /></ErrorBoundary>} />
             {/* App Builder embeds the template at /preview — render the same app shell */}
             <Route
                 path='preview'
@@ -88,12 +90,13 @@ const router = createBrowserRouter(
  * 3. Router provider setup
  */
 function App() {
+    const [authError, setAuthError] = React.useState('');
     // Handle account switching via URL parameter
     useAccountSwitching();
 
     React.useEffect(() => {
         const urlParams = new URLSearchParams(window.location.search);
-        if (!urlParams.has('code')) return;
+        if (!urlParams.has('code') && !urlParams.has('error')) return;
 
         const handleCallback = async () => {
             try {
@@ -119,10 +122,11 @@ function App() {
                     const { api_base } = await import('@/external/bot-skeleton');
                     await api_base.init(true);
                 } else {
-                    console.error('No accounts returned after authentication');
+                    throw new Error('No Deriv trading accounts were returned. Check your account and app permissions.');
                 }
             } catch (error) {
-                console.error('OAuth callback error:', error);
+                console.error('OAuth callback failed');
+                setAuthError(error instanceof Error ? error.message : 'Login failed. Please try again.');
             } finally {
                 cleanupUrl(window.location.origin);
             }
@@ -131,7 +135,7 @@ function App() {
         handleCallback();
     }, []);
 
-    return <RouterProvider router={router} />;
+    return <><RouterProvider router={router} />{authError && <div role='alert' className='oauth-error-notice'><span>Deriv sign-in failed: {authError}</span><button type='button' onClick={() => setAuthError('')}>Dismiss</button></div>}</>;
 }
 
 export default App;

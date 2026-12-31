@@ -47,8 +47,7 @@ export const computeRsi = (values: number[], period = 14): number => {
  */
 const publicSocketURL = (): string => {
     const base = isProduction() ? WS_SERVERS.PRODUCTION : WS_SERVERS.STAGING;
-    const appId = process.env.NEXT_PUBLIC_DERIV_APP_ID || '1089';
-    return `${base.replace(/^http/, 'ws')}?app_id=${appId}&l=EN&brand=deriv`;
+    return base.replace(/^http/, 'ws');
 };
 
 /**

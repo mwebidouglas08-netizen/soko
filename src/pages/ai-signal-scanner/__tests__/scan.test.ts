@@ -60,6 +60,20 @@ describe('Signal AI market scanning', () => {
         const result = await scanMarkets({ markets: markets.slice(0, 3), strategy: 'over_under', ticks: 150, threshold: 0, history: new Map(), request, cancelled: () => false });
         expect(result).toMatchObject({ attempted: 3, failed: 1, unsupported: 1, insufficient: 1, candidates: [] });
     });
+    it('ranks qualifying verified results and does not fabricate a match above the threshold', async () => {
+        const request = jest.fn(async (p: Record<string, unknown>) => {
+            if (p.contracts_for) return { data: { contracts_for: { available: [contract] } } };
+            const sequence = p.ticks_history === 'S0' ? Array(150).fill(1.09) : prices;
+            return { data: { pip_size: 2, history: { prices: sequence } } };
+        });
+        const options = { markets: markets.slice(0, 2), strategy: 'over_under' as const, ticks: 150, history: new Map(), request, cancelled: () => false };
+        const ranked = await scanMarkets({ ...options, threshold: 0 });
+        expect(ranked.candidates).toHaveLength(2);
+        expect(ranked.candidates[0].symbol).toBe('S0');
+        expect(ranked.candidates[0].finalScore).toBeGreaterThan(ranked.candidates[1].finalScore);
+        const noMatch = await scanMarkets({ ...options, threshold: 101, history: new Map() });
+        expect(noMatch.candidates).toEqual([]);
+    });
     it('cancels without scheduling further markets', async () => {
         let stop = false;
         const pending: Array<() => void> = [];

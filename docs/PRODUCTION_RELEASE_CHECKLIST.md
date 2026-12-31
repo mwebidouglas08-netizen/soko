@@ -1,0 +1,35 @@
+# Production release checklist
+
+Use this checklist when deploying changes to the trading application. A successful
+build or a READY deployment establishes that the build completed; it does not prove
+that the broker connection, order execution, or a strategy is safe or profitable.
+
+## Before merging
+
+1. Review the pull request and wait for the GitHub CI and Vercel preview checks.
+2. Check that the PR targets the intended production branch and project. A PR only
+   contains its own diff; previously merged fixes are already part of the base branch.
+3. Do not place credentials, account tokens, OTP URLs, or secrets in the PR or logs.
+
+## After merging
+
+1. In Vercel, open the production project's latest deployment. Confirm it is READY,
+   has been assigned the expected production domain, and its Git commit is the new
+   main-branch commit. A merge triggers a new deployment only if the project's Git
+   integration and deployment settings are configured to do so.
+2. Open the actual production URL and refresh it. Confirm that the app loads, the
+   Signal AI background animates (unless reduced motion is enabled), and the market
+   connection status is accurate. If connectivity fails, use **Check connection**
+   and investigate the browser/network and broker status; the public diagnostic does
+   not verify an authenticated account.
+3. In Signal AI, run a scan and confirm the app either shows ranked results or
+   clearly reports why no markets could be evaluated. Check that a selected market
+   and contract are retained when the bot is loaded. A historical ranking is not a
+   forecast or a guarantee that a qualifying market will exist.
+4. Validate login, account selection, live ticks, and any order/settlement workflow
+   with an authorized **demo** account before considering real-money use. Do not
+   submit real orders as a deployment smoke test. If a buy or settlement is unknown,
+   reconcile it with the broker before retrying or starting another position.
+5. If the release does not behave as expected, stop trading and use Vercel's
+   deployment controls to return to a previously verified production deployment.
+   Investigate and test before promoting a replacement.

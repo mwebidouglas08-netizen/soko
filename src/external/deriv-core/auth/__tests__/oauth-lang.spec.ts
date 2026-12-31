@@ -75,3 +75,19 @@ it('sign-up keeps prompt=registration once lang is appended', async () => {
     expect(params.get('prompt')).toBe('registration');
     expect(params.get('lang')).toBe('FR');
 });
+
+it('exchanges authorization codes through the same-origin backend', async () => {
+    const { exchangeCodeForTokens } = await import('../oauth');
+    const previous = global.fetch;
+    global.fetch = jest.fn().mockResolvedValue({
+        ok: true,
+        json: async () => ({ access_token: 'test-token', token_type: 'Bearer', expires_in: 60 }),
+    });
+    try {
+        await exchangeCodeForTokens({ code: 'test-code', clientId: 'app-id', redirectUri: config.redirectUri, codeVerifier: 'x'.repeat(43) });
+        expect(global.fetch).toHaveBeenCalledWith('/api/deriv-token', expect.objectContaining({ method: 'POST' }));
+    } finally {
+        global.fetch = previous;
+        localStorage.removeItem('auth_info');
+    }
+});

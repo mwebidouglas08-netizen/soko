@@ -31,11 +31,12 @@ const MAX_DIGITS = 2000;
 const MAX_QUOTES = 500;
 const STALE_MS = 8000;
 const RECONNECT_MS = 2500;
+const validPrecision = (value: unknown): value is number =>
+    typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 10;
 
 const socketURL = (): string => {
     const base = isProduction() ? WS_SERVERS.PRODUCTION : WS_SERVERS.STAGING;
-    const appId = process.env.NEXT_PUBLIC_DERIV_APP_ID || '1089';
-    return `${base.replace(/^http/, 'ws')}?app_id=${appId}&l=EN&brand=deriv`;
+    return base.replace(/^http/, 'ws');
 };
 
 const lastDigitOf = (quote: number, pipSize: number): number => {
@@ -74,7 +75,7 @@ export class TickFeed {
             if (!this.series.has(s)) {
                 this.series.set(s, {
                     symbol: s,
-                    pipSize: 2,
+                    pipSize: -1,
                     digits: [],
                     quotes: [],
                     lastEpoch: 0,
@@ -94,11 +95,12 @@ export class TickFeed {
     }
 
     seed(symbol: string, pipSize: number, quotes: number[]) {
+        if (!validPrecision(pipSize)) return;
         let series = this.series.get(symbol);
         if (!series) {
             series = {
                 symbol,
-                pipSize: pipSize || 2,
+                pipSize: -1,
                 digits: [],
                 quotes: [],
                 lastEpoch: 0,
@@ -108,7 +110,8 @@ export class TickFeed {
             };
             this.series.set(symbol, series);
         }
-        if (typeof pipSize === 'number' && pipSize >= 0) series.pipSize = pipSize;
+        if (series.digits.length && series.pipSize !== pipSize) { series.digits = []; series.quotes = []; }
+        series.pipSize = pipSize;
         for (const q of quotes) {
             if (!Number.isFinite(q)) continue;
             series.digits.push(lastDigitOf(q, series.pipSize));
@@ -166,6 +169,17 @@ export class TickFeed {
         };
         ws.onclose = () => {
             this.socket = null;
+            // A disconnection creates an unknown gap; do not treat observations
+            // across that gap as a continuous strategy sample.
+            for (const series of this.series.values()) {
+                series.digits = [];
+                series.quotes = [];
+                series.lastEpoch = 0;
+                series.lastTickAt = 0;
+                series.tickCount = 0;
+                series.stale = true;
+                series.seeded = false;
+            }
             this.events.onStatus?.(false, 'closed');
             this.scheduleReconnect();
         };
@@ -189,7 +203,7 @@ export class TickFeed {
         if (!series) {
             series = {
                 symbol,
-                pipSize: pipSize || 2,
+                pipSize: -1,
                 digits: [],
                 quotes: [],
                 lastEpoch: 0,
@@ -199,10 +213,11 @@ export class TickFeed {
             };
             this.series.set(symbol, series);
         }
-        // Guard against a reconnect replaying the same history twice.
-        if (series.seeded) return;
+        // Without explicit precision or timestamps, never mix a late history
+        // response into already-streaming data (it may overlap or be older).
+        if (series.seeded || series.lastEpoch || series.digits.length || !validPrecision(pipSize)) return;
         series.seeded = true;
-        if (typeof pipSize === 'number' && pipSize >= 0) series.pipSize = pipSize;
+        series.pipSize = pipSize;
         for (const p of prices) {
             const q = Number(p);
             if (!Number.isFinite(q)) continue;
@@ -245,7 +260,7 @@ export class TickFeed {
         if (!series) {
             series = {
                 symbol,
-                pipSize: 2,
+                pipSize: -1,
                 digits: [],
                 quotes: [],
                 lastEpoch: 0,
@@ -257,7 +272,17 @@ export class TickFeed {
         }
         const quote = Number(t.quote);
         if (!Number.isFinite(quote)) return;
-        if (typeof t.pip_size === 'number' && t.pip_size >= 0) series.pipSize = t.pip_size;
+        if (validPrecision(t.pip_size)) {
+            if (series.pipSize !== -1 && series.pipSize !== t.pip_size) {
+                series.digits = [];
+                series.quotes = [];
+            }
+            series.pipSize = t.pip_size;
+        }
+        if (!validPrecision(series.pipSize)) {
+            this.events.onUnavailable?.(symbol, 'Tick precision unavailable');
+            return;
+        }
         const epoch = Number(t.epoch) || Math.floor(Date.now() / 1000);
         if (epoch <= series.lastEpoch) return;
         series.lastEpoch = epoch;

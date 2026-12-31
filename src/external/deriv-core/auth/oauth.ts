@@ -160,15 +160,14 @@ export async function exchangeCodeForTokens(params: TokenExchangeParams): Promis
     code_verifier: params.codeVerifier,
   });
 
-  const response = await fetch(`${getAuthBaseUrl()}/token`, {
+  const response = await fetch('/api/deriv-token', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-    body: body.toString(),
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(Object.fromEntries(body)),
   });
 
   if (!response.ok) {
-    const errorBody = await response.text();
-    throw new OAuthError(`Token exchange failed (${response.status}): ${errorBody}`);
+    throw new OAuthError(`Token exchange failed (${response.status}). Check the registered app and redirect URI.`);
   }
 
   const tokenData = await response.json();

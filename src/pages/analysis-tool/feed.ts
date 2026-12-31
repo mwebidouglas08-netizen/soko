@@ -4,6 +4,7 @@
  * volatility ticks into per-symbol digit buffers. No prices are invented when
  * the socket drops or quote precision is unavailable.
  */
+import { WS_SERVERS, isProduction } from '@/components/shared/utils/config/config';
 import {
     PDT_MARKETS,
     calculateAnalysis,
@@ -23,7 +24,6 @@ export interface MarketFeedState {
 
 type Listener = (state: MarketFeedState) => void;
 
-const APP_IDS = ['1089', '68407', '31998'];
 const MAX_DIGITS = 30;
 
 /** Public Deriv tick feed shared by every scanner view. */
@@ -32,7 +32,6 @@ class MarketFeedService {
     private states = new Map<string, MarketFeedState>();
     private listeners = new Map<string, Set<Listener>>();
     private statusListeners = new Set<(status: FeedStatus) => void>();
-    private appIndex = 0;
     private simTimer: number | null = null;
     private reconnectTimer: number | null = null;
     private forgetTimer: number | null = null;
@@ -120,10 +119,9 @@ class MarketFeedService {
             return;
         }
         this.setStatus('CONNECTING');
-        const appId = APP_IDS[this.appIndex % APP_IDS.length];
         let ws: WebSocket;
         try {
-            ws = new WebSocket(`wss://ws.derivws.com/websockets/v3?app_id=${appId}`);
+            ws = new WebSocket((isProduction() ? WS_SERVERS.PRODUCTION : WS_SERVERS.STAGING).replace(/^http/, 'ws'));
         } catch {
             this.setStatus('DISCONNECTED');
             this.scheduleReconnect();
@@ -156,7 +154,6 @@ class MarketFeedService {
         if (this.reconnectTimer != null) return;
         this.reconnectTimer = window.setTimeout(() => {
             this.reconnectTimer = null;
-            this.appIndex += 1;
             this.connect();
         }, 4000);
     }

@@ -42,6 +42,27 @@ describe('Signal AI scan and launch', () => {
         await screen.findByText(/Checked 1\/1 markets/);
         fireEvent.click(screen.getByRole('button', { name: 'Load Signal Bot' }));
     };
+    it('restores the decorative scrolling console without fake connection errors', async () => {
+        const { container, rerender } = render(<AISignalScannerPage />);
+        await screen.findByRole('option', { name: 'EUR/USD' });
+        const background = container.querySelector('.signal-ai__bg[aria-hidden="true"] .signal-ai__bg-text');
+        expect(background?.textContent).toContain('[INFO] MARKET ANALYSIS');
+        expect(background?.textContent).not.toContain('[ERROR]');
+        const initial = background?.textContent;
+        rerender(<AISignalScannerPage />);
+        expect(background?.textContent).toBe(initial);
+    });
+    it('explains when no market could be checked rather than claiming a threshold result', async () => {
+        (request as jest.Mock).mockImplementation(async (p: any) => p.active_symbols
+            ? { data: { active_symbols: [market] } }
+            : { error: { message: 'network error' } });
+        render(<AISignalScannerPage />);
+        await screen.findByRole('option', { name: 'EUR/USD' });
+        fireEvent.click(screen.getByRole('button', { name: 'Analyse' }));
+        expect(await screen.findByText(/No markets could be evaluated/)).toBeInTheDocument();
+        expect(screen.queryByText(/No market cleared/)).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Load Signal Bot' })).not.toBeInTheDocument();
+    });
     it('checks actual contract and market again before starting the selected workspace', async () => {
         await scanAndOpen();
         fireEvent.click(screen.getByRole('button', { name: 'Launch Bot' }));

@@ -24,6 +24,18 @@ import {
 } from './engine';
 import './ai-signal-scanner.scss';
 
+// Decorative console texture only: real scan status is shown in the dashboard.
+// Generate it once, then let CSS animate it without re-rendering the scanner.
+const CONSOLE_TEXTURE = [
+    '[INFO] MARKET ANALYSIS', '[INFO] TICK HISTORY', '[INFO] PATTERN SCAN',
+    '[INFO] DIGIT SERIES', '[INFO] SIGNAL RANKING', '[INFO] MARKET DATA',
+    '[INFO] PRICE MOVEMENT', '[INFO] STRATEGY ANALYSIS', '[INFO] RISK REVIEW',
+    '[INFO] SIGNAL AI', '[INFO] HISTORICAL DATA', '[INFO] SCAN RESULTS',
+];
+const makeConsoleTexture = () => Array.from({ length: 200 }, (_, row) =>
+    Array.from({ length: 10 }, (_, column) => CONSOLE_TEXTURE[(row * 7 + column * 5) % CONSOLE_TEXTURE.length]).join(' ')
+).join('\n');
+
 const AISignalScannerPage = () => {
     const { run_panel } = useStore() ?? {};
     const { connectionStatus } = useApiBase();
@@ -36,6 +48,8 @@ const AISignalScannerPage = () => {
     const [analysing, setAnalysing] = useState(false);
     const [done, setDone] = useState(false);
     const [pass, setPass] = useState(0);
+    const [scanOutcome, setScanOutcome] = useState<'none' | 'matched' | 'no-match' | 'unavailable' | 'cancelled'>('none');
+    const [consoleTexture] = useState(makeConsoleTexture);
     const [logs, setLogs] = useState<string[]>([]);
     const [results, setResults] = useState<Candidate[]>([]);
     const [loading, setLoading] = useState(false);
@@ -113,18 +127,19 @@ const AISignalScannerPage = () => {
     const analyse = useCallback(async () => {
         if (!api_base.api) {
             setLogs(['[ERROR] Market connection is not ready. Reconnect and try again.']);
-            setPass(0); setDone(true);
+            setScanOutcome('none'); setPass(0); setDone(true);
             return;
         }
         if (!markets.length) {
             setLogs(['[ERROR] No open markets discovered yet. Try again in a moment.']);
-            setPass(0); setDone(true);
+            setScanOutcome('none'); setPass(0); setDone(true);
             return;
         }
         stopRef.current = false;
         setAnalysing(true);
         setDone(false);
         setResults([]);
+        setScanOutcome('none');
         setPass(0);
         setLogs([`[INFO] Checking ${markets.length} open markets for supported one-tick contracts and history...`]);
         setPass(1);
@@ -142,6 +157,8 @@ const AISignalScannerPage = () => {
             });
             const detail = `Checked ${summary.attempted}/${markets.length} markets; ${summary.unsupported} lack a supported one-tick contract, ${summary.insufficient} lack usable history, ${summary.failed} requests failed.`;
             setLogs([detail]);
+            const scored = summary.attempted - summary.unsupported - summary.insufficient - summary.failed;
+            setScanOutcome(summary.cancelled ? 'cancelled' : summary.candidates.length ? 'matched' : scored > 0 ? 'no-match' : 'unavailable');
             setResults(summary.cancelled ? [] : summary.candidates.slice(0, 10));
             if (!summary.cancelled && summary.candidates.length > 0) playScanChime();
         } finally {
@@ -211,7 +228,9 @@ const AISignalScannerPage = () => {
 
     return (
         <div className='signal-ai-page'>
-            <div className='signal-ai__bg' aria-hidden='true' />
+            <div className='signal-ai__bg' aria-hidden='true'>
+                <div className='signal-ai__bg-text'>{consoleTexture}</div>
+            </div>
             <div className='signal-ai__container'>
                 <h1>Signal AI</h1>
                 <p>Scans open markets with supported one-tick contracts. Ranking reflects historical patterns, not a probability of winning. Trading can lose money.</p>
@@ -338,7 +357,7 @@ const AISignalScannerPage = () => {
                                 ? `Analysis Dashboard — ${STRATEGIES[strategy]} — Pass ${pass}`
                                 : results.length
                                     ? 'Analysis Complete!'
-                                    : 'No qualifying result'}
+                                    : scanOutcome === 'cancelled' ? 'Scan stopped' : 'No qualifying result'}
                         </div>
                         {analysing && (
                             <>
@@ -357,11 +376,19 @@ const AISignalScannerPage = () => {
                             </>
                         )}
                         {!analysing && done && logs.map((line, i) => <p className='signal-ai__log-line' key={i}>{line}</p>)}
-                        {!analysing && done && pass > 0 && results.length === 0 && (
+                        {!analysing && done && scanOutcome === 'no-match' && (
                             <p className='signal-ai__log-line signal-ai__log-line--red'>
                                 No market cleared the {confidence} ranking threshold after {pass} pass
                                 {pass === 1 ? '' : 'es'}. Try again shortly.
                             </p>
+                        )}
+                        {!analysing && done && scanOutcome === 'unavailable' && (
+                            <p className='signal-ai__log-line signal-ai__log-line--red'>
+                                No markets could be evaluated. Check the connection, contract availability and history, then try again.
+                            </p>
+                        )}
+                        {!analysing && done && scanOutcome === 'cancelled' && (
+                            <p className='signal-ai__log-line'>Scan stopped; incomplete results were discarded.</p>
                         )}
                         {!analysing && results.length > 0 && best && (
                             <div className='signal-ai__results'>

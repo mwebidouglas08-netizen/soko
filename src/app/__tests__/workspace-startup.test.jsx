@@ -2,6 +2,7 @@ import React from 'react';
 import { act, fireEvent, render, screen, cleanup } from '@testing-library/react';
 import AppContent from '../app-content';
 import { api_base, ApiHelpers } from '@/external/bot-skeleton';
+import { checkPublicMarketConnection } from '@/services/deriv-market-diagnostics';
 
 let mockStatus = 'unknown';
 let mockRetrieve;
@@ -17,6 +18,7 @@ jest.mock('mobx-react-lite', () => ({ observer: component => component }));
 jest.mock('@/hooks/useStore', () => ({ useStore: () => mockStore }));
 jest.mock('@/hooks/useApiBase', () => ({ useApiBase: () => ({ connectionStatus: mockStatus }) }));
 jest.mock('@/hooks/useDevMode', () => () => {});
+jest.mock('@/services/deriv-market-diagnostics', () => ({ checkPublicMarketConnection: jest.fn().mockResolvedValue(true) }));
 jest.mock('@/hooks/useThemeSwitcher', () => () => ({ is_dark_mode_on: false }));
 jest.mock('@/components/chat/useLiveChat', () => () => {});
 jest.mock('@/utils/is-preview-mode', () => ({ isPreviewMode: () => true }));
@@ -63,6 +65,15 @@ describe('workspace startup', () => {
         expect(screen.getByText(/Market connection is taking longer/)).toBeTruthy();
         fireEvent.click(screen.getByText('Retry'));
         expect(api_base.init).toHaveBeenCalledWith(true);
+    });
+
+    it('offers a read-only public connectivity check without claiming account readiness', async () => {
+        render(<AppContent />);
+        await act(async () => { jest.advanceTimersByTime(5000); });
+        await act(async () => { fireEvent.click(screen.getByText('Check connection')); });
+        expect(checkPublicMarketConnection).toHaveBeenCalled();
+        expect(screen.getByText(/account connection or workspace may still need attention/)).toBeTruthy();
+        expect(screen.queryByText('Trading workspace ready')).toBeNull();
     });
 
     it('shows the shell on a stalled symbol request and recovers when it completes', async () => {

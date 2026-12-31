@@ -44,7 +44,12 @@ export default class ActiveSymbols {
      */
     async retrieveActiveSymbols(is_forced_update = false) {
         if (is_forced_update) this.has_initialization_error = false;
-        await this.trading_times.initialise();
+        // The current Options API may not provide the legacy trading-times
+        // request. Symbol readiness must depend on actual active-symbol data,
+        // not an optional schedule request. Never fabricate missing hours.
+        void this.trading_times.initialise().catch(error => {
+            console.warn('[ActiveSymbols] Trading hours unavailable:', error);
+        });
 
         if (!is_forced_update && this.is_initialised) {
             await this.init_promise;

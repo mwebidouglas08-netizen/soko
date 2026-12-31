@@ -16,6 +16,7 @@ import useDevMode from '@/hooks/useDevMode';
 import { useStore } from '@/hooks/useStore';
 import useThemeSwitcher from '@/hooks/useThemeSwitcher';
 import { isPreviewMode } from '@/utils/is-preview-mode';
+import { checkPublicMarketConnection } from '@/services/deriv-market-diagnostics';
 import { ThemeProvider } from '@deriv-com/quill-ui';
 import { setSmartChartsPublicPath } from '@deriv-com/smartcharts-champion';
 import { localize } from '@deriv-com/translations';
@@ -42,6 +43,9 @@ const AppContent = observer(() => {
     const workspace_ready_ref = React.useRef(false);
     const [bootstrap_error, setBootstrapError] = React.useState('');
     const [retry_generation, setRetryGeneration] = React.useState(0);
+    const [diagnostic, setDiagnostic] = React.useState('');
+    const diagnostic_controller = React.useRef(null);
+    useEffect(() => () => diagnostic_controller.current?.abort(), []);
 
     const store = useStore();
     const { app, transactions, common, client } = store;
@@ -230,6 +234,18 @@ const AppContent = observer(() => {
         }
     };
 
+    const diagnoseConnection = async () => {
+        diagnostic_controller.current?.abort();
+        const controller = new AbortController();
+        diagnostic_controller.current = controller;
+        setDiagnostic('Checking the public market connection…');
+        const reachable = await checkPublicMarketConnection(8000, controller.signal);
+        if (controller.signal.aborted) return;
+        setDiagnostic(reachable
+            ? 'Public market data is reachable. The account connection or workspace may still need attention.'
+            : 'The public market-data check failed. Check your network or browser restrictions, then retry.');
+    };
+
     if (common?.error) return null;
 
     return (
@@ -252,6 +268,8 @@ const AppContent = observer(() => {
                                     <div className='workspace-connection-warning' role='status'>
                                         <span>{bootstrap_error || 'Market connection lost. Trading is unavailable until it reconnects.'}</span>
                                         <button type='button' onClick={retryConnection}>Retry</button>
+                                        <button type='button' onClick={diagnoseConnection}>Check connection</button>
+                                        {diagnostic && <span>{diagnostic}</span>}
                                     </div>
                                 )}
                                 <Audio />

@@ -54,3 +54,31 @@ describe('account connection ownership', () => {
         expect(localStorage.getItem('auth_info')).toBe('session');
     });
 });
+
+it('closes and schedules a reconnect for a WebSocket stuck connecting', async () => {
+    jest.useFakeTimers();
+    const base = new APIBase();
+    const stalled = socket();
+    (generateDerivApiInstance as jest.Mock).mockResolvedValueOnce(stalled);
+    await base.init();
+    expect(stalled.disconnect).not.toHaveBeenCalled();
+    await jest.advanceTimersByTimeAsync(12000);
+    expect(stalled.disconnect).toHaveBeenCalledTimes(1);
+    expect(base.reconnection_attempts).toBe(1);
+    jest.clearAllTimers();
+    jest.useRealTimers();
+});
+
+
+it('automatically retries an initial account URL failure when no socket exists', async () => {
+    jest.useFakeTimers();
+    const base = new APIBase();
+    const next = socket();
+    (generateDerivApiInstance as jest.Mock).mockRejectedValueOnce(new Error('OTP unavailable')).mockResolvedValueOnce(next);
+    await expect(base.init()).rejects.toThrow('OTP unavailable');
+    expect(base.reconnection_attempts).toBe(1);
+    await jest.advanceTimersByTimeAsync(1000);
+    expect(base.api).toBe(next);
+    jest.clearAllTimers();
+    jest.useRealTimers();
+});

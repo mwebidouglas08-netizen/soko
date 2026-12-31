@@ -3,24 +3,19 @@ import { useStore } from '@/hooks/useStore';
 import { useApiBase } from '@/hooks/useApiBase';
 import { CONNECTION_STATUS } from '@/external/bot-skeleton/services/api/observables/connection-status-stream';
 import { navigateToHubView } from '@/services/hub-navigation';
-import { request } from '@/bot/deriv/api';
+import { currentLoginId, currentSocket, isApiReady, request } from '@/bot/deriv/api';
+import { discoverMarkets, scanMarkets, supportsOneTick, workspaceMatchesCandidate } from './scan';
 import { TickFeed } from '@/bot/deriv/ticks';
 import { api_base } from '@/external/bot-skeleton/services/api/api-base';
-import templateXml from '@/xml/ai-signal-scanner.xml';
+import templateXml from '../../xml/ai-signal-scanner.xml';
 import {
-    ANALYSIS_LOGS,
     MEDALS,
-    PROFILES,
     STRATEGIES,
     TICK_OPTIONS,
     buildBotXml,
     decimalsOf,
-    lastDigit,
-    makeNoiseBlock,
     playScanChime,
     sanitizeParams,
-    scoreOutcome,
-    toPrice,
     type BotParams,
     type Candidate,
     type Market,
@@ -56,17 +51,10 @@ const AISignalScannerPage = () => {
         useMartingale: false,
     });
 
-    const logTimer = useRef<number | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
     const stopRef = useRef(false);
+    const launchRef = useRef(false);
     const scoreHistory = useRef<ScoreHistory>(new Map());
-    const [bg, setBg] = useState<string>(makeNoiseBlock);
-
-    // Scrolling console-noise background, refreshed every 200ms like the reference.
-    useEffect(() => {
-        const timer = window.setInterval(() => setBg(`${makeNoiseBlock()}\n${makeNoiseBlock()}`), 200);
-        return () => window.clearInterval(timer);
-    }, []);
 
     // Re-run discovery whenever the socket becomes available or reconnects.
     useEffect(() => {
@@ -79,14 +67,7 @@ const AISignalScannerPage = () => {
         let cancelled = false;
         (async () => {
             const { data } = await request<any>({ active_symbols: 'brief' }, 20000);
-            const list: Market[] = (data?.active_symbols ?? [])
-                .filter((s: any) => s.submarket === 'random_index')
-                .map((s: any) => ({
-                    symbol: s.symbol ?? s.underlying_symbol,
-                    displayName: s.display_name ?? s.underlying_symbol_name ?? s.symbol,
-                    pipSize: Number(s.pip_size ?? s.pip) > 0 ? Math.max(0, Math.min(10, -Math.floor(Math.log10(Number(s.pip_size ?? s.pip))))) : undefined,
-                }))
-                .filter((m: Market) => !!m.symbol);
+            const list = discoverMarkets(Array.isArray(data?.active_symbols) ? data.active_symbols : []);
             if (!cancelled && list.length) setMarkets(list);
         })().catch(() => undefined);
         return () => {
@@ -115,10 +96,6 @@ const AISignalScannerPage = () => {
     }, []);
 
     const clearTimers = useCallback(() => {
-        if (logTimer.current) {
-            window.clearInterval(logTimer.current);
-            logTimer.current = null;
-        }
         const audio = audioRef.current;
         if (audio) {
             audio.pause();
@@ -126,73 +103,22 @@ const AISignalScannerPage = () => {
         }
     }, []);
 
-    useEffect(() => clearTimers, [clearTimers]);
-
-    const scanPass = useCallback(
-        async (passNumber: number): Promise<Candidate[]> => {
-            const profiles = PROFILES[strategy];
-            const found: Candidate[] = [];
-            for (let i = 0; i < markets.length && !stopRef.current; i += 1) {
-                const market = markets[i];
-                pushLog(`[INFO] Pass ${passNumber} — scanning ${market.displayName} (${i + 1}/${markets.length})...`);
-                try {
-                    const { data } = await request<any>(
-                        { ticks_history: market.symbol, count: ticks, end: 'latest', style: 'ticks' },
-                        20000
-                    );
-                    const prices = ((data?.history?.prices ?? []) as unknown[])
-                        .map(toPrice)
-                        .filter(p => p !== null) as number[];
-                    if (prices.length < 100) continue;
-                    let sequence: unknown[];
-                    if (strategy === 'rise_fall') {
-                        sequence = [];
-                        for (let t = 1; t < prices.length; t += 1) {
-                            if (prices[t] > prices[t - 1]) sequence.push('up');
-                            else if (prices[t] < prices[t - 1]) sequence.push('down');
-                        }
-                    } else {
-                        const decimals = data?.history?.pip_size ?? market.pipSize;
-                        if (!Number.isInteger(decimals) || decimals < 0 || decimals > 10) continue;
-                        sequence = prices.map(p => lastDigit(p, decimals)).filter(d => d !== null);
-                    }
-                    let best: Candidate | null = null;
-                    for (const profile of profiles) {
-                        const key = `${strategy}:${market.symbol}:${profile.id}`;
-                        const score = scoreOutcome(sequence, profile, key, scoreHistory.current);
-                        if (score && (!best || score.finalScore > best.finalScore)) {
-                            best = {
-                                symbol: market.symbol,
-                                marketName: market.displayName,
-                                profile,
-                                finalScore: score.finalScore,
-                                reasons: score.reasons,
-                            };
-                        }
-                    }
-                    if (best && best.finalScore >= confidence) found.push(best);
-                } catch {
-                    /* market skipped on request failure */
-                }
-            }
-            found.sort((a, b) => b.finalScore - a.finalScore);
-            return found;
-        },
-        [strategy, markets, ticks, confidence, pushLog]
-    );
+    useEffect(() => () => { stopRef.current = true; clearTimers(); }, [clearTimers]);
 
     const stopScan = useCallback(() => {
         stopRef.current = true;
-        pushLog('[WARNING] Stop requested — finishing current market...');
+        pushLog('[INFO] Stop requested — finishing in-flight requests...');
     }, [pushLog]);
 
     const analyse = useCallback(async () => {
         if (!api_base.api) {
-            setLogs(['[ERROR] API is not ready. Connect an account first.']);
+            setLogs(['[ERROR] Market connection is not ready. Reconnect and try again.']);
+            setPass(0); setDone(true);
             return;
         }
         if (!markets.length) {
-            setLogs(['[ERROR] No volatility markets discovered yet. Try again in a moment.']);
+            setLogs(['[ERROR] No open markets discovered yet. Try again in a moment.']);
+            setPass(0); setDone(true);
             return;
         }
         stopRef.current = false;
@@ -200,12 +126,8 @@ const AISignalScannerPage = () => {
         setDone(false);
         setResults([]);
         setPass(0);
-        setLogs(['[INFO] Connecting to server...']);
-        let logIndex = 0;
-        logTimer.current = window.setInterval(() => {
-            setLogs(prev => [...prev.slice(-30), ANALYSIS_LOGS[logIndex % ANALYSIS_LOGS.length]]);
-            logIndex += 1;
-        }, 260);
+        setLogs([`[INFO] Checking ${markets.length} open markets for supported one-tick contracts and history...`]);
+        setPass(1);
         const audio = audioRef.current;
         if (audio) {
             audio.currentTime = 0;
@@ -213,27 +135,21 @@ const AISignalScannerPage = () => {
             audio.play().catch(() => undefined);
         }
         try {
-            let found: Candidate[] = [];
-            let currentPass = 0;
-            for (
-                ;
-                !stopRef.current && currentPass < 40 &&
-                ((currentPass += 1), setPass(currentPass), !((found = await scanPass(currentPass)).length > 0) && !stopRef.current);
-                // eslint-disable-next-line no-empty
-            ) {
-                pushLog(
-                    `[WARNING] No market cleared score ${confidence} on pass ${currentPass}. Re-scanning...`
-                );
-            }
-            // A disconnect or stop during the last request invalidates its results.
-            setResults(stopRef.current ? [] : found.slice(0, 10));
-            if (!stopRef.current && found.length > 0) playScanChime();
+            const summary = await scanMarkets({
+                markets, strategy, ticks, threshold: confidence, history: scoreHistory.current, request,
+                cancelled: () => stopRef.current,
+                onProgress: (completed, total) => setLogs([`[INFO] Checked ${completed} of ${total} markets...`]),
+            });
+            const detail = `Checked ${summary.attempted}/${markets.length} markets; ${summary.unsupported} lack a supported one-tick contract, ${summary.insufficient} lack usable history, ${summary.failed} requests failed.`;
+            setLogs([detail]);
+            setResults(summary.cancelled ? [] : summary.candidates.slice(0, 10));
+            if (!summary.cancelled && summary.candidates.length > 0) playScanChime();
         } finally {
             clearTimers();
             setAnalysing(false);
             setDone(true);
         }
-    }, [markets, confidence, scanPass, pushLog, clearTimers]);
+    }, [markets, strategy, ticks, confidence, clearTimers]);
 
     const best = results[0] ?? null;
     const openConfig = useCallback(() => {
@@ -241,20 +157,41 @@ const AISignalScannerPage = () => {
     }, [best]);
 
     const launchBot = useCallback(async () => {
-        if (!best) return;
+        if (!best || launchRef.current) return;
         if (run_panel?.is_running || run_panel?.has_open_contract) {
             setLaunchError('Stop the current bot and resolve any open contract before loading another strategy.');
             return;
         }
         const blockly = (window as any).Blockly;
         if (!blockly?.derivWorkspace) { setLaunchError('Trading workspace is not ready. Reconnect and try again.'); return; }
+        launchRef.current = true;
         setLaunchError('');
         setLoading(true);
         try {
+            const socket = currentSocket();
+            const login = currentLoginId();
+            if (!isApiReady() || !socket) throw new Error('Connection unavailable. Reconnect and rescan.');
+            const [availability, currentMarkets] = await Promise.all([
+                request<any>({ contracts_for: best.symbol }, 20000),
+                request<any>({ active_symbols: 'brief' }, 20000),
+            ]);
+            const available = availability.data?.contracts_for?.available;
+            const liveMarket = discoverMarkets(Array.isArray(currentMarkets.data?.active_symbols) ? currentMarkets.data.active_symbols : [])
+                .find(m => m.symbol === best.symbol && m.market === best.market && m.submarket === best.submarket);
+            if (availability.error || currentMarkets.error || !liveMarket || !Array.isArray(available) ||
+                !supportsOneTick(available, best.profile.contractType)) {
+                throw new Error('Market or one-tick contract availability could not be verified. Rescan before starting.');
+            }
+            if (!isApiReady() || currentSocket() !== socket || currentLoginId() !== login || run_panel?.is_running || run_panel?.has_open_contract) {
+                throw new Error('Connection, account, or bot state changed. Rescan before starting.');
+            }
             const safe = sanitizeParams(params);
             const xml = buildBotXml(best, safe, templateXml);
             const dom = blockly.utils.xml.textToDom(xml);
             blockly.Xml.clearWorkspaceAndLoadFromXml(dom, blockly.derivWorkspace);
+            if (!workspaceMatchesCandidate(blockly.derivWorkspace.getAllBlocks(), best)) {
+                throw new Error('Workspace could not load the selected market and contract. Bot was not started.');
+            }
             blockly.derivWorkspace.strategy_to_load = xml;
             setConfigOpen(false);
             navigateToHubView('bot-builder');
@@ -262,9 +199,10 @@ const AISignalScannerPage = () => {
             setResults([]);
             setDone(false);
             setLogs([]);
-        } catch {
-            setLaunchError('Could not load the selected bot. Check the workspace and try again.');
+        } catch (error) {
+            setLaunchError(error instanceof Error ? error.message : 'Could not load the selected bot. Check the workspace and try again.');
         } finally {
+            launchRef.current = false;
             setLoading(false);
         }
     }, [best, params, run_panel]);
@@ -273,12 +211,10 @@ const AISignalScannerPage = () => {
 
     return (
         <div className='signal-ai-page'>
-            <div className='signal-ai__bg' aria-hidden='true'>
-                <div className='signal-ai__bg-text'>{bg}</div>
-            </div>
+            <div className='signal-ai__bg' aria-hidden='true' />
             <div className='signal-ai__container'>
                 <h1>Signal AI</h1>
-                <p>Ranking reflects historical patterns, not a probability of winning. Trading can lose money.</p>
+                <p>Scans open markets with supported one-tick contracts. Ranking reflects historical patterns, not a probability of winning. Trading can lose money.</p>
                 <div className='signal-ai__row signal-ai__row--primary'>
                     <div>
                         <label className='signal-ai__label' htmlFor='signal-ai-strategy'>
@@ -402,7 +338,7 @@ const AISignalScannerPage = () => {
                                 ? `Analysis Dashboard — ${STRATEGIES[strategy]} — Pass ${pass}`
                                 : results.length
                                     ? 'Analysis Complete!'
-                                    : 'No High-Quality Signal'}
+                                    : 'No qualifying result'}
                         </div>
                         {analysing && (
                             <>
@@ -420,7 +356,8 @@ const AISignalScannerPage = () => {
                                 </div>
                             </>
                         )}
-                        {!analysing && done && results.length === 0 && (
+                        {!analysing && done && logs.map((line, i) => <p className='signal-ai__log-line' key={i}>{line}</p>)}
+                        {!analysing && done && pass > 0 && results.length === 0 && (
                             <p className='signal-ai__log-line signal-ai__log-line--red'>
                                 No market cleared the {confidence} ranking threshold after {pass} pass
                                 {pass === 1 ? '' : 'es'}. Try again shortly.
@@ -449,7 +386,7 @@ const AISignalScannerPage = () => {
                                     </tbody>
                                 </table>
                                 <div className='signal-ai__best-opportunity'>
-                                    <p className='signal-ai__best-title'>Best Opportunity</p>
+                                    <p className='signal-ai__best-title'>Top historical ranking</p>
                                     <p>
                                         Market: <strong>{best.marketName}</strong>
                                     </p>
@@ -496,7 +433,7 @@ const AISignalScannerPage = () => {
                     <div className='signal-ai__config-popup' onClick={e => e.stopPropagation()}>
                         <h3>Bot Parameters</h3>
                         {launchError && <p role='alert'>{launchError}</p>}
-                        <p>Historical ranking is not a win probability. Losses can exceed the stop loss; martingale increases risk. Test on a demo account.</p>
+                        <p>The ranking uses past data; it is not a win probability. After a loss, this bot waits for a separate last-digit condition before trading again. It does not rescan automatically. Losses can exceed the stop loss; martingale increases risk. Test on a demo account.</p>
                         <div className='signal-ai__config-body'>
                             <label>
                                 <span>Stake</span>

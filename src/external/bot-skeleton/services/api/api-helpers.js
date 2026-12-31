@@ -14,6 +14,7 @@ class ApiHelpers {
     }
 
     static disposeInstance() {
+        this.singleton?.trading_times?.dispose?.();
         this.singleton = null;
     }
 

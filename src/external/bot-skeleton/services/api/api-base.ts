@@ -68,6 +68,7 @@ export class APIBase {
     reconnection_attempts: number = 0;
     private reconnect_timer: ReturnType<typeof setTimeout> | null = null;
     private init_promise: Promise<void> | null = null;
+    private connect_watchdog: ReturnType<typeof setTimeout> | null = null;
 
     // Constants for timeouts - extracted magic numbers for better maintainability
     private readonly ACTIVE_SYMBOLS_TIMEOUT_MS = 10000; // 10 seconds
@@ -86,7 +87,13 @@ export class APIBase {
         this.current_auth_subscriptions = [];
     };
 
+    private clearConnectWatchdog() {
+        if (this.connect_watchdog) clearTimeout(this.connect_watchdog);
+        this.connect_watchdog = null;
+    }
+
     onsocketopen = () => {
+        this.clearConnectWatchdog();
         setConnectionStatus(CONNECTION_STATUS.OPENED);
 
         // Reset reconnection attempts on successful connection
@@ -156,6 +163,7 @@ export class APIBase {
     }
 
     onsocketclose = () => {
+        this.clearConnectWatchdog();
         this.is_authorized = false;
         setIsAuthorized(false);
         setConnectionStatus(CONNECTION_STATUS.CLOSED);
@@ -171,7 +179,13 @@ export class APIBase {
         }
         const task = this.initializeConnection(force_create_connection);
         this.init_promise = task;
-        try { await task; } finally {
+        try {
+            await task;
+        } catch (error) {
+            setConnectionStatus(CONNECTION_STATUS.CLOSED);
+            this.reconnectIfNotConnected();
+            throw error;
+        } finally {
             if (this.init_promise === task) this.init_promise = null;
         }
     }
@@ -190,6 +204,7 @@ export class APIBase {
 
         if (!this.api || this.api?.connection.readyState !== 1 || force_create_connection) {
             if (this.api?.connection) {
+                this.clearConnectWatchdog();
                 ApiHelpers.disposeInstance();
                 setConnectionStatus(CONNECTION_STATUS.CLOSED);
                 this.is_authorized = false;
@@ -207,6 +222,14 @@ export class APIBase {
             // event has already fired and cannot initialize the React shell.
             if (this.api?.connection.readyState === 1) this.onsocketopen();
             else if (this.api?.connection.readyState > 1) this.onsocketclose();
+            else {
+                const connectingApi = this.api;
+                this.connect_watchdog = setTimeout(() => {
+                    if (this.api !== connectingApi || connectingApi.connection.readyState !== 0) return;
+                    console.warn('[APIBase] Connection handshake timed out');
+                    try { connectingApi.disconnect(); } catch { /* socket already closing */ } finally { this.onsocketclose(); }
+                }, 12000);
+            }
 
             // Store the current account ID used for this WebSocket connection
             // This will be used to check if we need to regenerate the connection when the tab becomes active
@@ -269,7 +292,7 @@ export class APIBase {
 
     reconnectIfNotConnected = () => {
         const state = this.api?.connection?.readyState;
-        if (state === undefined || state <= 1 || this.reconnect_timer) return;
+        if ((state !== undefined && state <= 1) || this.reconnect_timer) return;
         const delay = Math.min(1000 * 2 ** Math.min(this.reconnection_attempts, 5), 30000);
         this.reconnection_attempts += 1;
         this.reconnect_timer = setTimeout(() => {

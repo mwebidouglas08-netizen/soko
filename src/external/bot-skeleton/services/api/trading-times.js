@@ -6,6 +6,7 @@ export default class TradingTimes {
     constructor({ ws, server_time }) {
         this.init_promise = new PendingPromise();
         this.is_initialised = false;
+        this.disposed = false;
         this.trading_times = {};
         this.ws = ws;
         this.server_time = server_time.clone();
@@ -17,10 +18,20 @@ export default class TradingTimes {
         }
 
         this.is_initialised = true;
+        // Concurrent callers can await this promise; suppress unhandled rejection
+        // while still allowing each caller to observe a failure.
+        this.init_promise.catch(() => {});
         this.last_update_moment = this.server_time.local();
 
         if (!Object.keys(this.trading_times).length) {
-            await this.updateTradingTimes();
+            try {
+                await this.updateTradingTimes();
+            } catch (error) {
+                this.is_initialised = false;
+                this.init_promise.reject(error);
+                this.init_promise = new PendingPromise();
+                throw error;
+            }
             this.init_promise.resolve();
 
             const periodicUpdate = async () => {
@@ -62,10 +73,20 @@ export default class TradingTimes {
                 }
 
                 const wait_period = next_update_date - this.server_time.local().toDate();
-                this.update_timer = setTimeout(periodicUpdate, wait_period);
+                if (!this.disposed) this.update_timer = setTimeout(runPeriodicUpdate, Math.max(1000, wait_period));
             };
 
-            await periodicUpdate();
+            const runPeriodicUpdate = async () => {
+                if (this.disposed) return;
+                try {
+                    await periodicUpdate();
+                } catch (error) {
+                    console.warn('[TradingTimes] Periodic update failed:', error);
+                    if (!this.disposed) this.update_timer = setTimeout(runPeriodicUpdate, 60000);
+                }
+            };
+            // Do not hold workspace startup behind the next periodic refresh.
+            void runPeriodicUpdate();
         }
 
         return this.init_promise;
@@ -77,16 +98,22 @@ export default class TradingTimes {
         try {
             // Check if API is available
             if (!api_base.api && !this.ws) {
-                this.setTradingTimes();
-                return;
+                throw new Error('Trading times connection unavailable');
             }
 
-            const response = await (api_base.api?.send({ trading_times: last_update_date }) ||
-                this.ws?.send({ trading_times: last_update_date }));
+            let timeout;
+            let response;
+            try {
+                response = await Promise.race([
+                    api_base.api?.send({ trading_times: last_update_date }) || this.ws?.send({ trading_times: last_update_date }),
+                    new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error('Trading times request timed out')), 8000); }),
+                ]);
+            } finally {
+                clearTimeout(timeout);
+            }
 
             if (response?.error) {
-                this.setTradingTimes();
-                return;
+                throw new Error('Trading times request rejected');
             }
 
             this.trading_times = {};
@@ -95,9 +122,8 @@ export default class TradingTimes {
             const date_str = now.toISOString().substring(0, 11);
             const getUTCDate = hour => new Date(`${date_str}${hour}Z`);
 
-            if (!response?.trading_times?.markets) {
-                this.setTradingTimes();
-                return;
+            if (!Array.isArray(response?.trading_times?.markets)) {
+                throw new Error('Invalid trading times response');
             }
 
             const {
@@ -150,17 +176,19 @@ export default class TradingTimes {
                 });
             });
 
-            // Inject additional 1s volatility indices that may not be in the API response
-            this.injectAdditionalTradingTimes();
-
-            // If no trading times were processed, use fallback
             if (Object.keys(this.trading_times).length === 0) {
-                this.setTradingTimes();
+                throw new Error('No trading hours returned');
             }
         } catch (error) {
-            this.setTradingTimes();
-            return;
+            // Do not fabricate trading hours when the broker has not replied.
+            throw error;
         }
+    }
+
+    dispose() {
+        this.disposed = true;
+        if (this.update_timer) clearTimeout(this.update_timer);
+        this.update_timer = null;
     }
 
     injectAdditionalTradingTimes() {
@@ -231,7 +259,7 @@ export default class TradingTimes {
 
         return times.some(session => {
             const { open, close } = session;
-            return now >= open && now < close;
+            return now >= open.getTime() / 1000 && now < close.getTime() / 1000;
         });
     }
 

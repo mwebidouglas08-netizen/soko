@@ -10,6 +10,26 @@ import brandConfig from '../../brand.config.json';
  */
 const getDerivAppId = (): string => process.env.NEXT_PUBLIC_DERIV_APP_ID || '';
 
+// A stalled REST/OTP request must not permanently block all future reconnects.
+const fetchWithTimeout = async (url: string, options: RequestInit, timeoutMs = 12000): Promise<Response> => {
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        return await Promise.race([
+            fetch(url, { ...options, signal: controller.signal }),
+            new Promise<never>((_, reject) => {
+                timer = setTimeout(() => {
+                    controller.abort();
+                    reject(new Error('Deriv account request timed out'));
+                }, timeoutMs);
+            }),
+        ]);
+    } finally {
+        if (timer) clearTimeout(timer);
+    }
+};
+
+
 /**
  * Account information from derivatives/accounts endpoint
  */
@@ -133,14 +153,15 @@ export class DerivWSAccountsService {
             return this.accountsFetchPromise;
         }
 
-        // Create new fetch promise and cache it
-        this.accountsFetchPromise = (async () => {
+        // Cache only the in-flight request; a completed/failed request must not
+        // clear a later request or prevent an immediate retry.
+        const accountsPromise = (async () => {
             try {
                 const baseURL = this.getDerivWSBaseURL();
                 const OptionsDir = brandConfig.platform.derivws.directories.options;
                 const endpoint = `${baseURL}${OptionsDir}accounts`;
 
-                const response = await fetch(endpoint, {
+                const response = await fetchWithTimeout(endpoint, {
                     method: 'GET',
                     headers: {
                         Authorization: `Bearer ${accessToken}`,
@@ -167,19 +188,16 @@ export class DerivWSAccountsService {
                 return accounts;
             } catch (error) {
                 console.error('[DerivWS] Error fetching accounts:', error);
-                // Clear the cached promise on error so retry is possible
-                this.accountsFetchPromise = null;
                 throw error;
-            } finally {
-                // Clear the promise after completion (success or failure)
-                // This allows fresh fetches on subsequent calls
-                setTimeout(() => {
-                    this.accountsFetchPromise = null;
-                }, 100);
             }
         })();
 
-        return this.accountsFetchPromise;
+        this.accountsFetchPromise = accountsPromise;
+        try {
+            return await accountsPromise;
+        } finally {
+            if (this.accountsFetchPromise === accountsPromise) this.accountsFetchPromise = null;
+        }
     }
 
     /**
@@ -205,7 +223,7 @@ export class DerivWSAccountsService {
                 const optionsDir = brandConfig.platform.derivws.directories.options;
                 const endpoint = `${baseURL}${optionsDir}accounts/${accountId}/otp`;
 
-                const response = await fetch(endpoint, {
+                const response = await fetchWithTimeout(endpoint, {
                     method: 'POST',
                     headers: {
                         Authorization: `Bearer ${accessToken}`,
@@ -227,20 +245,16 @@ export class DerivWSAccountsService {
                 return websocketURL;
             } catch (error) {
                 console.error('[DerivWS] Error fetching OTP:', error);
-                // Clear the cached promise on error so retry is possible
-                this.otpFetchPromises.delete(cacheKey);
                 throw error;
-            } finally {
-                // Clear the promise after completion (success or failure)
-                // This allows fresh OTP fetches on subsequent calls
-                setTimeout(() => {
-                    this.otpFetchPromises.delete(cacheKey);
-                }, 100);
             }
         })();
 
         this.otpFetchPromises.set(cacheKey, otpPromise);
-        return otpPromise;
+        try {
+            return await otpPromise;
+        } finally {
+            if (this.otpFetchPromises.get(cacheKey) === otpPromise) this.otpFetchPromises.delete(cacheKey);
+        }
     }
 
     /**

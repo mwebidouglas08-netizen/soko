@@ -52,3 +52,19 @@ describe('HubSession order safety', () => {
         expect(executeBuy).not.toHaveBeenCalled();
     });
 });
+
+describe('HubSession unresolved buys', () => {
+    it('blocks further manual orders after an indeterminate buy', async () => {
+        jest.clearAllMocks();
+        (isAuthorized as jest.Mock).mockReturnValue(true);
+        (currentLoginId as jest.Mock).mockReturnValue('VRTC123');
+        (currentSocket as jest.Mock).mockReturnValue('socket');
+        (requestSimpleQuote as jest.Mock).mockResolvedValue({ quote: { id: 'q' } });
+        (executeBuy as jest.Mock).mockResolvedValue({ error: 'timeout', outcomeUnknown: true });
+        const session = new HubSession(options);
+        await session.buyOnce(intent);
+        await session.buyOnce(intent);
+        expect(executeBuy).toHaveBeenCalledTimes(1);
+        expect(requestSimpleQuote).toHaveBeenCalledTimes(1);
+    });
+});

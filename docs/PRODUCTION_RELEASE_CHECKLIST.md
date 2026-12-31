@@ -33,3 +33,16 @@ that the broker connection, order execution, or a strategy is safe or profitable
 5. If the release does not behave as expected, stop trading and use Vercel's
    deployment controls to return to a previously verified production deployment.
    Investigate and test before promoting a replacement.
+
+## Uncertain orders and session limits
+
+A submitted buy can reach the broker even if the response is lost. If the app reports
+an unknown buy or settlement, stop all trading and inspect the broker's transaction
+and open-position history for the correct account. Already-submitted orders cannot
+be cancelled by the app's stop button, and other workers may already have orders in
+flight. The bot guards in this release are local to the running engine instance: they
+do not persist across a reload, navigation that creates a new session, another browser
+tab, or a different bot. Reloading is **not** reconciliation. Do not start another
+bot or position until the broker has confirmed the status of all affected orders.
+This release does not provide automatic broker reconciliation or a shared account-wide
+order lock.

@@ -4,6 +4,8 @@ import { observer as globalObserver } from '@/external/bot-skeleton/utils/observ
 export interface ApiResult<T = any> {
     data?: T;
     error?: { code?: string; message?: string; [k: string]: any };
+    /** Request did not produce an authoritative broker response. */
+    transportError?: boolean;
 }
 
 export const isApiReady = (): boolean =>
@@ -96,7 +98,7 @@ export const request = async <T = any>(
         return { data: response };
     } catch (e: any) {
         if (timer) clearTimeout(timer);
-        return { error: extractError(e) };
+        return { error: extractError(e), transportError: true };
     }
 };
 

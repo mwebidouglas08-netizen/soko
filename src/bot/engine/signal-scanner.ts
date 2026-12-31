@@ -381,6 +381,10 @@ export class SignalScannerEngine {
     }
 
     resumeAfterSuspend() {
+        if (this.state.risk.openPositions > 0 || this.state.openTrade) {
+            this.logEvent('risk', 'Cannot resume while a position or buy outcome is unresolved.');
+            return;
+        }
         this.update({ risk: initialRiskState(this.currentEquity()) });
         this.setStatus('scanning', 'Risk reset. Resumed.');
         this.logEvent('risk', 'Risk reset. Scanning resumed.');
@@ -755,6 +759,18 @@ export class SignalScannerEngine {
 
         this.setStatus('buying', `Submitting order: ${signal.displayName} ${ACTION_LABEL[signal.action]}`);
         const buy = await executeBuyFresh(quote, stake, () => requestContractQuote(quoteReq), () => this.running && this.generation === orderGeneration && isAuthorized() && currentLoginId() === orderLogin && currentSocket() === orderSocket && (isDemoAccount(orderLogin) || this.state.config.allowLiveTrading) && this.state.config.autoTrade);
+        if (buy.outcomeUnknown) {
+            const pending: TradeRecord = { ...record, stage: 'submitted', error: buy.error };
+            this.update({
+                trades: [pending, ...this.state.trades],
+                openTrade: pending,
+                risk: { ...this.state.risk, openPositions: this.state.risk.openPositions + 1 },
+            });
+            this.stop();
+            this.setStatus('error', 'Buy outcome unknown. Check broker transactions before restarting.');
+            this.logEvent('error', 'Buy outcome unknown; no automatic retry. Reconcile with the broker before restarting.', { symbol: signal.symbol });
+            return false;
+        }
         if (buy.error || buy.contractId === undefined) {
             this.update({ trades: [{ ...record, stage: 'rejected', error: buy.error, closedAt: Date.now() }, ...this.state.trades] });
             if (this.running) this.setStatus('scanning', `Order rejected: ${buy.error}`);
@@ -780,7 +796,8 @@ export class SignalScannerEngine {
         const meta = this.symbols.find(x => x.symbol === signal.symbol);
         const settlement = await monitorUntilSettled(buy.contractId, meta?.pipSize ?? 2);
         if ('error' in settlement) {
-            if (this.running) this.setStatus('scanning', `Settlement pending: ${settlement.error}`);
+            this.stop();
+            this.setStatus('error', `Settlement pending: ${settlement.error}. Check the broker before restarting.`);
             this.logEvent('error', `Settlement pending for #${buy.contractId}: ${settlement.error}`, { contractId: buy.contractId });
             return true;
         }

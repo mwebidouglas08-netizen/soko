@@ -10,7 +10,7 @@ import {
     requestContractQuote,
     settlementTimeoutMs,
 } from '../deriv/execution';
-import { currentLoginId, getTicksHistory, isApiReady, isAuthorized, refreshBalance } from '../deriv/api';
+import { currentLoginId, currentSocket, getTicksHistory, isApiReady, isAuthorized, refreshBalance } from '../deriv/api';
 import { categorizeSymbol } from '../deriv/discovery';
 import { SymbolSeries, TickFeed } from '../deriv/ticks';
 import { isDemoAccount } from '@/utils/account-helpers';
@@ -175,6 +175,8 @@ export class BulkTraderEngine {
     private eventSeq = 0;
     private tradeSeq = 0;
     private openMonitors = 0;
+    // Kept for the lifetime of this engine: a reload does not reconcile a broker position.
+    private unresolvedPosition = false;
     private feed: TickFeed | null = null;
     private tickWaiters = new Map<string, Array<(value: TickValue) => void>>();
 
@@ -247,6 +249,10 @@ export class BulkTraderEngine {
      */
     async start(config?: Partial<BulkTradeConfig>): Promise<void> {
         if (this.runActive) return;
+        if (this.unresolvedPosition) {
+            this.setStatus('error', 'A buy or settlement is unresolved. Check broker transactions before trading again.');
+            return;
+        }
         if (config) this.configure(config);
         const cfg = this.state.config;
 
@@ -312,10 +318,10 @@ export class BulkTraderEngine {
             } catch {
                 // history warm-up is best-effort
             }
-            this.feed.start();
+            if (this.running) this.feed.start();
         }
 
-        this.setStatus('running', `Placing ${cfg.count} orders…`);
+        if (this.running) this.setStatus('running', `Placing ${cfg.count} orders…`);
         await this.runQueue();
         this.queueDone = true;
         this.running = false;
@@ -406,6 +412,7 @@ export class BulkTraderEngine {
         const authorized = isAuthorized();
         const loginid = authorized ? currentLoginId() : '';
         const accountIsDemo = authorized ? isDemoAccount(loginid) : false;
+        const orderSocket = currentSocket();
         if (accountIsDemo !== this.state.accountIsDemo) {
             this.update({ accountIsDemo });
             this.logEvent('info', `Active account switched to ${accountIsDemo ? 'DEMO' : 'REAL'} (${loginid || 'no session'}) — execution gate re-evaluated.`);
@@ -449,7 +456,17 @@ export class BulkTraderEngine {
         );
 
         const record = this.buildRecord(quote.payout, stake, false, 'proposed');
-        const buy = await executeBuyFresh(quote, stake, () => requestContractQuote(quoteReq));
+        const buy = await executeBuyFresh(quote, stake, () => requestContractQuote(quoteReq),
+            () => this.running && isAuthorized() && currentLoginId() === loginid && currentSocket() === orderSocket &&
+                (isDemoAccount(loginid) || this.state.config.allowLiveTrading) && !this.state.config.paperTrading);
+        if (buy.outcomeUnknown) {
+            this.unresolvedPosition = true;
+            this.update({ trades: [{ ...record, stage: 'submitted', error: buy.error }, ...this.state.trades] });
+            this.stop();
+            this.setStatus('error', 'Buy outcome unknown. Check broker transactions before trading again.');
+            this.logEvent('error', `Order ${index + 1} outcome unknown; check broker transactions before trading again.`);
+            return;
+        }
         if (buy.error || buy.contractId === undefined) {
             this.update({
                 trades: [{ ...record, stage: 'rejected', error: buy.error, closedAt: Date.now() }, ...this.state.trades],
@@ -520,21 +537,7 @@ export class BulkTraderEngine {
                     settlementTimeoutMs(cfg.duration, cfg.durationUnit)
                 );
                 if ('error' in settlement) {
-                    // The contract is still open or the outcome is unknown —
-                    // count it as failed so requested = settled + failed always
-                    // holds, and the record stays unsettled (never a fake win/loss).
-                    this.update({
-                        trades: [
-                            { ...record, error: settlement.error, closedAt: Date.now() },
-                            ...this.state.trades.filter(t => t.id !== record.id),
-                        ],
-                    });
-                    this.bump({ failed: 1 });
-                    this.logEvent(
-                        'error',
-                        `Settlement pending for #${record.contractId}: ${settlement.error} — counted as failed`,
-                        { contractId: record.contractId }
-                    );
+                    this.markUnresolvedSettlement(record, settlement.error);
                     return;
                 }
                 const settled = applySettlementToRecord(record, settlement);
@@ -560,23 +563,20 @@ export class BulkTraderEngine {
                     market: settled.symbol,
                 });
             } catch (e: any) {
-                this.update({
-                    trades: [
-                        { ...record, error: e?.message || 'settlement error', closedAt: Date.now() },
-                        ...this.state.trades.filter(t => t.id !== record.id),
-                    ],
-                });
-                this.bump({ failed: 1 });
-                this.logEvent(
-                    'error',
-                    `Settlement failed for #${record.contractId}: ${e?.message || 'unexpected error'} — counted as failed`,
-                    { contractId: record.contractId }
-                );
+                this.markUnresolvedSettlement(record, e?.message || 'settlement error');
             } finally {
                 this.openMonitors -= 1;
                 this.maybeFinalize();
             }
         })();
+    }
+
+    private markUnresolvedSettlement(record: TradeRecord, error: string) {
+        this.unresolvedPosition = true;
+        this.update({ trades: [{ ...record, error }, ...this.state.trades.filter(t => t.id !== record.id)] });
+        this.stop();
+        this.setStatus('error', 'Settlement unknown. Check broker transactions before trading again.');
+        this.logEvent('error', `Settlement pending for #${record.contractId}: ${error}`, { contractId: record.contractId });
     }
 
     private paperBuy(index: number): void {
@@ -678,6 +678,10 @@ export class BulkTraderEngine {
             this.feed = null;
         }
         this.tickWaiters.clear();
+        if (this.unresolvedPosition) {
+            this.setStatus('error', 'Buy or settlement unresolved. Check broker transactions before trading again.');
+            return;
+        }
         const p = this.state.progress;
         const summary = this.emergencyEngaged
             ? 'Emergency stop engaged'

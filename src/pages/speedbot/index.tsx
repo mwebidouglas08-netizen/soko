@@ -61,6 +61,7 @@ const SpeedbotPage = observer(() => {
         nameOf: s => SPEED_MARKETS.find(m => m.symbol === s)?.name || s,
         evaluate: (_symbol: string, _series: SymbolSeries, state: HubSessionSnapshot): HubTradeIntent | null => {
             const cfg = cfgRef.current;
+            if (_symbol !== cfg.symbol) return null;
             if (!cfg.alternate && !cfg.alternateOnLoss) return null;
             if (cfg.alternateOnLoss && !state.rows[0]?.result) return null;
             if (cfg.alternateOnLoss && state.rows[0]?.result !== 'loss') return null;

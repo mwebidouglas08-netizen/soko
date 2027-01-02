@@ -128,7 +128,7 @@ const AutoAIPage = observer(() => {
         martingale: 1.3,
         takeProfit: 20,
         stopLoss: 10,
-        durationTicks: 1,
+        durationSeconds: 30,
         nameOf: s => VOL_MARKETS.find(m => m.symbol === s)?.name || s,
         evaluate: (symbol: string, series: SymbolSeries) => resolveFlavor(cfgRef.current.flavor, series, symbol),
     }));
@@ -143,7 +143,8 @@ const AutoAIPage = observer(() => {
             stake: patch.stake ?? stake,
             takeProfit: patch.takeProfit ?? takeProfit,
             stopLoss: patch.stopLoss ?? stopLoss,
-            martingale: patch.martingale ?? martingale,
+            martingale: patch.martingale ?? (martingaleOn ? martingale : 1),
+            durationSeconds: patch.duration ?? duration,
         });
     };
 
@@ -154,7 +155,7 @@ const AutoAIPage = observer(() => {
         setMartingaleOn(true);
         setMartingale(1.3);
         setDuration(30);
-        session.updateOptions({ stake: 1, takeProfit: 20, stopLoss: 10, martingale: 1.3, durationTicks: 1 });
+        session.updateOptions({ stake: 1, takeProfit: 20, stopLoss: 10, martingale: 1.3, durationSeconds: 30 });
     };
 
     if (!strategy) {
@@ -263,8 +264,8 @@ const AutoAIPage = observer(() => {
                                 </select>
                             </label>
                             <label className='hub-field'>
-                                <span>Duration</span>
-                                <select value={duration} onChange={e => { const v = Number(e.target.value); setDuration(v); session.updateOptions({ durationTicks: Math.max(1, Math.round(v / 30)) }); }}>
+                                <span>Duration (seconds)</span>
+                                <select value={duration} onChange={e => sync({ duration: Number(e.target.value) })}>
                                     <option value={5}>5s</option>
                                     <option value={15}>15s</option>
                                     <option value={30}>30s</option>

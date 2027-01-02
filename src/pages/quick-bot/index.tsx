@@ -1,6 +1,6 @@
 ﻿import { useMemo, useRef, useState } from 'react';
 import { observer } from 'mobx-react-lite';
-import { HubContractType, HubTradeRow } from '@/bot/engine/hub-session';
+import { HubContractType, HubSessionSnapshot, HubTradeRow } from '@/bot/engine/hub-session';
 import { useHubSession } from '@/bot/use-hub-session';
 import { SymbolSeries } from '@/bot/deriv/ticks';
 import { VOL_MARKETS } from '../hub/markets';
@@ -99,7 +99,7 @@ const fmt = (n: number): string => `${n >= 0 ? '+' : ''}${n.toFixed(2)} USD`;
 export { VERTEX_DIGITS, QUANTUM_EDGE };
 
 const QuickBotPage = observer(() => {
-    const [preset] = useState<QuickPreset>(() => readQuickPreset() || VERTEX_DIGITS);
+    const [preset, setPreset] = useState<QuickPreset>(() => readQuickPreset() || VERTEX_DIGITS);
     const [symbol, setSymbol] = useState('R_100');
     const [tradeType, setTradeType] = useState<TradeType>('OVER_UNDER');
     const [prediction, setPrediction] = useState(2);
@@ -119,6 +119,8 @@ const QuickBotPage = observer(() => {
     symbolRef.current = symbol;
 
     const applyPreset = (p: QuickPreset) => {
+        setPreset(p);
+        session.updateOptions({ stake: p.stake, takeProfit: p.takeProfit, stopLoss: p.stopLoss, martingale: recovery ? p.martingale : 1 });
         setStake(p.stake);
         setTakeProfit(p.takeProfit);
         setStopLoss(p.stopLoss);
@@ -130,14 +132,14 @@ const QuickBotPage = observer(() => {
     const cfgRef = useRef({ tradeType, prediction, pattern, percent, analysisOn });
     cfgRef.current = { tradeType, prediction, pattern, percent, analysisOn };
 
-    const resolveIntent = (series: SymbolSeries) => {
+    const resolveIntent = (series: SymbolSeries, state: HubSessionSnapshot) => {
         const cfg = cfgRef.current;
         const symbol = symbolRef.current;
         const digits = series.digits;
         if (!cfg.analysisOn || digits.length < 10) return null;
         const last = digits[digits.length - 1];
-        const n = tradesRef.current;
-        const afterLoss = lastLossRef.current;
+        const n = state.trades + tradesRef.current;
+        const afterLoss = state.rows.length ? state.rows[0].result === 'loss' : lastLossRef.current;
 
         if (cfg.percent.enabled) {
             const window = digits.slice(-Math.max(2, cfg.percent.window));
@@ -168,7 +170,8 @@ const QuickBotPage = observer(() => {
         stopLoss: preset.stopLoss,
         durationTicks: 1,
         nameOf: s => VOL_MARKETS.find(m => m.symbol === s)?.name || s,
-        evaluate: (_symbol: string, series: SymbolSeries) => resolveIntent(series),
+        evaluate: (feedSymbol: string, series: SymbolSeries, state: HubSessionSnapshot) =>
+            feedSymbol === symbolRef.current ? resolveIntent(series, state) : null,
     }));
 
     const sync = (patch: { stake?: number; takeProfit?: number; stopLoss?: number; martingale?: number; durationTicks?: number }) => {
@@ -201,6 +204,7 @@ const QuickBotPage = observer(() => {
 
     return (
         <div className='hub-page quick-bot'>
+            {snap.lastMessage && <p role='status' aria-live='polite'>{snap.lastMessage}</p>}
             <div className='hub-page__hero'>
                 <div>
                     <h1 className='hub-page__title'>Quick Bot</h1>
@@ -323,7 +327,7 @@ const QuickBotPage = observer(() => {
                             </select>
                         </label>
                         <label className='quick-bot__toggle'>
-                            <input type='checkbox' checked={recovery} onChange={e => { setRecovery(e.target.checked); sync({ martingale: e.target.checked ? martingale : 1 }); }} />
+                            <input type='checkbox' checked={recovery} onChange={e => { const enabled = e.target.checked; setRecovery(enabled); session.updateOptions({ martingale: enabled ? martingale : 1 }); }} />
                             <span>Recovery system</span>
                         </label>
                     </div>

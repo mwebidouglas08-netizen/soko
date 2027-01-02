@@ -1,3 +1,4 @@
+import { historyPrecision, historyPrices } from '../deriv/history-values';
 import {
     MarketCategory,
     PerformanceSnapshot,
@@ -216,10 +217,6 @@ export class SignalScannerEngine {
         return computePerformance(this.state.trades);
     }
 
-    private seedFromHistory(symbol: string, pipSize: number, prices: number[]) {
-        this.feed?.seed(symbol, pipSize, prices);
-    }
-
     async start(config?: Partial<SignalScannerConfig>): Promise<void> {
         if (this.running) return;
         if (this.state.risk.openPositions > 0 || this.state.openTrade) {
@@ -333,26 +330,25 @@ export class SignalScannerEngine {
             onTick: (symbol, _point, series) => this.onTick(symbol, series),
         });
         this.feed.setSymbols(watch.map(s => s.symbol));
+        const feed = this.feed;
 
-        // Seed digit history in parallel (family availability was resolved above).
-        // Always apply the probed pipSize — even when history fails, the series must
-        // use the market's real pip size or digits go degenerate (e.g. pipSize 2
-        // on a 0.1-pip market yields a constant digit 0 → fake "Even 100%").
+        // Seed only with verified precision; live ticks remain required before trading.
         await Promise.all(
             watch.map(async s => {
-                let prices: number[] = [];
                 try {
                     const hist = await getTicksHistory(s.symbol, Math.max(cfg.sampleSize, cfg.minTicks) + 20);
-                    prices = hist?.history?.prices?.map((p: any) => Number(p)) || [];
+                    const precision = historyPrecision(hist, s.pipSize);
+                    if (this.running && generation === this.generation && this.feed === feed && precision !== undefined) {
+                        feed.seed(s.symbol, precision, historyPrices(hist));
+                    }
                 } catch {
-                    // history warm-up is best-effort
+                    // History warm-up is best-effort; live ticks supply their own precision.
                 }
-                this.seedFromHistory(s.symbol, s.pipSize, prices.filter((p) => Number.isFinite(p)));
             })
         );
 
-        if (!this.running || generation !== this.generation || !this.feed) return;
-        this.feed.start();
+        if (!this.running || generation !== this.generation || this.feed !== feed) return;
+        feed.start();
         this.update({ equity: this.currentEquity(), risk: initialRiskState(this.currentEquity()) });
         const famCount = new Set([...this.familiesBySymbol.values()].flat()).size;
         this.logEvent('discover', `Scanning ${watch.length} markets across ${famCount || cfg.families.length} contract families.`);
@@ -445,7 +441,7 @@ export class SignalScannerEngine {
         const cfg = this.state.config;
         const digits = series.digits.slice(-cfg.sampleSize);
         const quotes = series.quotes.slice(-cfg.sampleSize);
-        if (digits.length < cfg.minTicks) return null;
+        if (series.stale || !series.lastTickAt || digits.length < cfg.minTicks) return null;
         const meta = this.symbols.find(s => s.symbol === symbol);
         const eo = evenOddPercent(digits);
         const ouOver = overUnderPercent(digits, cfg.overBarrier);

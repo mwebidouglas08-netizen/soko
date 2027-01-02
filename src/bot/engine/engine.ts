@@ -1,3 +1,4 @@
+import { historyPrecision, historyPrices } from '../deriv/history-values';
 import {
     BotMode,
     ContractOpportunity,
@@ -246,6 +247,12 @@ export class OUBotEngine {
         }
 
         if (!this.running || generation !== this.generation) return;
+        if (!this.symbols.length) {
+            this.running = false;
+            this.setStatus('error', 'No open markets match the selected filters. Check the connection and market settings.');
+            this.logEvent('error', 'No open markets match the selected filters.');
+            return;
+        }
         this.setStatus('warming', `Warming up ${this.symbols.length} markets…`);
 
         // The feed must exist before warm-up: bootstrapDigits() writes into the series
@@ -260,10 +267,11 @@ export class OUBotEngine {
         });
         this.feed.setSymbols(this.symbols.map(s => s.symbol));
 
-        await this.bootstrapDigits();
+        const feed = this.feed;
+        await this.bootstrapDigits(generation, feed);
+        if (!this.running || generation !== this.generation || this.feed !== feed) return;
         this.logEvent('discover', `Discovered ${this.symbols.length} synthetic markets. Digit buffers warmed.`);
 
-        if (!this.running || generation !== this.generation || !this.feed) return;
         this.feed.start();
 
         this.update({ equity: accountBalance(), risk: initialRiskState(accountBalance()) });
@@ -329,7 +337,7 @@ export class OUBotEngine {
         });
     }
 
-    private async bootstrapDigits() {
+    private async bootstrapDigits(generation: number, feed: TickFeed) {
         const cfg = this.state.config;
         await Promise.all(
             this.symbols.map(async s => {
@@ -338,19 +346,9 @@ export class OUBotEngine {
                     // the bot idles waiting for live ticks to reach minSampleSize.
                     const need = Math.max(cfg.minTicksForAnalysis, cfg.limits.minSampleSize) + 20;
                     const hist = await getTicksHistory(s.symbol, need);
-                    const history = (hist?.history?.prices ?? []) as string[];
-                    const pipSize = s.pipSize;
-                    const digits: number[] = [];
-                    for (const p of history) {
-                        const fixed = Number(p).toFixed(pipSize);
-                        digits.push(Number(fixed[fixed.length - 1]));
-                    }
-                    const series = this.feed?.getSeries(s.symbol);
-                    if (series && digits.length) {
-                        series.digits = digits.slice(-2000);
-                        series.quotes = history.slice(-500).map(Number);
-                        series.tickCount = digits.length;
-                        series.pipSize = pipSize;
+                    const precision = historyPrecision(hist, s.pipSize);
+                    if (this.running && generation === this.generation && this.feed === feed && precision !== undefined) {
+                        feed.seed(s.symbol, precision, historyPrices(hist));
                     }
                 } catch {
                     // symbol may be closed; live ticks will fill it if it opens

@@ -49,6 +49,9 @@ export class TickFeed {
     private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
     private staleTimer: ReturnType<typeof setInterval> | null = null;
     private symbols: string[] = [];
+    private pendingSubscriptions = new Set<string>();
+    private subscriptions = new Map<string, string>();
+    private forgottenSubscriptions = new Set<string>();
     private series = new Map<string, SymbolSeries>();
     private disposed = false;
     private events: TickFeedEvents;
@@ -70,7 +73,20 @@ export class TickFeed {
     }
 
     setSymbols(symbols: string[]) {
-        this.symbols = symbols.filter(Boolean);
+        const next = [...new Set(symbols.filter(Boolean))];
+        const desired = new Set(next);
+        const ws = this.socket;
+        for (const [symbol, id] of this.subscriptions) {
+            if (!desired.has(symbol)) {
+                this.forgottenSubscriptions.add(id);
+                if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ forget: id }));
+                this.subscriptions.delete(symbol);
+            }
+        }
+        for (const old of this.symbols) {
+            if (!desired.has(old)) this.series.delete(old);
+        }
+        this.symbols = next;
         for (const s of this.symbols) {
             if (!this.series.has(s)) {
                 this.series.set(s, {
@@ -81,7 +97,7 @@ export class TickFeed {
                     lastEpoch: 0,
                     lastTickAt: 0,
                     tickCount: 0,
-                    stale: false,
+                    stale: true,
                 });
             }
         }
@@ -106,7 +122,7 @@ export class TickFeed {
                 lastEpoch: 0,
                 lastTickAt: 0,
                 tickCount: 0,
-                stale: false,
+                stale: true,
             };
             this.series.set(symbol, series);
         }
@@ -119,7 +135,8 @@ export class TickFeed {
         }
         if (series.digits.length > MAX_DIGITS) series.digits = series.digits.slice(-MAX_DIGITS);
         if (series.quotes.length > MAX_QUOTES) series.quotes = series.quotes.slice(-MAX_QUOTES);
-        if (!series.lastTickAt) series.lastTickAt = Date.now();
+        // History is not evidence of a current live tick.
+        if (!series.lastTickAt) series.stale = true;
         series.unsupported = false;
     }
 
@@ -128,6 +145,7 @@ export class TickFeed {
     }
 
     start() {
+        if (this.socket || this.reconnectTimer) return;
         this.disposed = false;
         this.open();
     }
@@ -139,6 +157,9 @@ export class TickFeed {
         this.reconnectTimer = null;
         this.staleTimer = null;
         this.teardown();
+        this.pendingSubscriptions.clear();
+        this.subscriptions.clear();
+        this.forgottenSubscriptions.clear();
     }
 
     private open() {
@@ -168,7 +189,11 @@ export class TickFeed {
             }
         };
         ws.onclose = () => {
+            if (this.socket !== ws) return;
             this.socket = null;
+            this.pendingSubscriptions.clear();
+            this.subscriptions.clear();
+            this.forgottenSubscriptions.clear();
             // A disconnection creates an unknown gap; do not treat observations
             // across that gap as a continuous strategy sample.
             for (const series of this.series.values()) {
@@ -209,7 +234,7 @@ export class TickFeed {
                 lastEpoch: 0,
                 lastTickAt: 0,
                 tickCount: 0,
-                stale: false,
+                stale: true,
             };
             this.series.set(symbol, series);
         }
@@ -219,6 +244,7 @@ export class TickFeed {
         series.seeded = true;
         series.pipSize = pipSize;
         for (const p of prices) {
+            if (p === null || p === undefined || p === '') continue;
             const q = Number(p);
             if (!Number.isFinite(q)) continue;
             series.digits.push(lastDigitOf(q, series.pipSize));
@@ -226,7 +252,7 @@ export class TickFeed {
         }
         if (series.digits.length > MAX_DIGITS) series.digits = series.digits.slice(-MAX_DIGITS);
         if (series.quotes.length > MAX_QUOTES) series.quotes = series.quotes.slice(-MAX_QUOTES);
-        if (!series.lastTickAt) series.lastTickAt = Date.now();
+        if (!series.lastTickAt) series.stale = true;
     }
 
     private handleMessage(msg: any) {
@@ -239,7 +265,10 @@ export class TickFeed {
                 const symbol = msg.echo_req?.ticks || msg.echo_req?.ticks_history;
                 if (symbol && this.series.has(symbol)) {
                     const series = this.series.get(symbol)!;
-                    series.unsupported = true;
+                    if (msg.echo_req?.ticks) {
+                        this.pendingSubscriptions.delete(symbol);
+                        if (code === 'InvalidSymbol') series.unsupported = true;
+                    }
                     this.events.onUnavailable?.(symbol, msg.error.message || code);
                 } else {
                     this.events.onStatus?.(false, msg.error.message || code);
@@ -249,13 +278,27 @@ export class TickFeed {
         }
         if (msg?.msg_type === 'history' && Array.isArray(msg.history?.prices)) {
             const symbol = msg.echo_req?.ticks_history || msg.echo_req?.ticks;
-            if (symbol) this.applyHistory(symbol, msg.history.pip_size, msg.history.prices);
+            if (symbol && this.symbols.includes(symbol)) this.applyHistory(symbol, msg.pip_size ?? msg.history.pip_size, msg.history.prices);
             return;
         }
         if (!msg?.tick) return;
         const t = msg.tick;
-        const symbol = t.symbol;
+        const symbol = t.symbol || (typeof msg.echo_req?.ticks === 'string' ? msg.echo_req.ticks : '');
         if (!symbol) return;
+        const subscriptionId = msg.subscription?.id;
+        if (typeof subscriptionId === 'string' && subscriptionId) {
+            if (this.forgottenSubscriptions.has(subscriptionId)) return;
+            this.pendingSubscriptions.delete(symbol);
+            if (!this.symbols.includes(symbol)) {
+                this.forgottenSubscriptions.add(subscriptionId);
+                if (this.socket?.readyState === WebSocket.OPEN) this.socket.send(JSON.stringify({ forget: subscriptionId }));
+                return;
+            }
+            this.subscriptions.set(symbol, subscriptionId);
+        }
+        // An old subscription may deliver a tick while its forget is in flight.
+        // Never feed it to a strategy after the user switches markets.
+        if (!this.symbols.includes(symbol)) return;
         let series = this.series.get(symbol);
         if (!series) {
             series = {
@@ -266,10 +309,11 @@ export class TickFeed {
                 lastEpoch: 0,
                 lastTickAt: 0,
                 tickCount: 0,
-                stale: false,
+                stale: true,
             };
             this.series.set(symbol, series);
         }
+        if (t.quote === null || t.quote === undefined || t.quote === '') return;
         const quote = Number(t.quote);
         if (!Number.isFinite(quote)) return;
         if (validPrecision(t.pip_size)) {
@@ -303,7 +347,8 @@ export class TickFeed {
         if (!ws || ws.readyState !== WebSocket.OPEN) return;
         for (const s of this.symbols) {
             // Don't re-ask for a symbol the server already rejected.
-            if (this.series.get(s)?.unsupported) continue;
+            if (this.series.get(s)?.unsupported || this.subscriptions.has(s) || this.pendingSubscriptions.has(s)) continue;
+            this.pendingSubscriptions.add(s);
             ws.send(JSON.stringify({ ticks: s, subscribe: 1 }));
         }
     }

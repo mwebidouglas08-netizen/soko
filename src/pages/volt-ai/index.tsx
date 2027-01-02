@@ -191,6 +191,7 @@ const VoltAIPage = observer(() => {
 
     return (
         <section className='volt-ai'>
+            {snap.lastMessage && <p role='status' aria-live='polite'>{snap.lastMessage}</p>}
             <dialog
                 className='volt-ai__limit-modal is-loss'
                 aria-labelledby='volt-limit-title'

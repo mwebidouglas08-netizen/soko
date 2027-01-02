@@ -230,6 +230,12 @@ const AutomatedPage = () => {
         },
     }));
 
+    // A risk stop or account change can stop the shared session without a
+    // card-button click; do not leave that card displaying a running state.
+    useEffect(() => {
+        if (!snap.running) setRunningId(null);
+    }, [snap.running]);
+
     useEffect(() => {
         const feed = new TickFeed({ onTick: () => setTickSeq(v => v + 1) });
         feedRef.current = feed;
@@ -259,8 +265,7 @@ const AutomatedPage = () => {
             durationTicks: card.ticks,
             martingale: card.martingale,
         });
-        setRunningId(card.id);
-        session.start();
+        setRunningId(session.start() ? card.id : null);
     };
 
     const stopCard = () => {
@@ -681,6 +686,7 @@ const AutomatedPage = () => {
 
     return (
         <div className='auto-trader-container'>
+            {snap.lastMessage && <p role='status' aria-live='polite'>{snap.lastMessage}</p>}
             <div className='auto-trader-interface'>
                 <div className='auto-trader-cards-container'>{ordered.map(renderCard)}</div>
             </div>

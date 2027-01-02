@@ -65,6 +65,8 @@ export interface HubSessionOptions {
     takeProfit: number;
     stopLoss: number;
     durationTicks?: number;
+    /** When set, duration is in seconds rather than ticks. */
+    durationSeconds?: number;
     nameOf?: (symbol: string) => string;
     evaluate: (symbol: string, series: SymbolSeries, state: HubSessionSnapshot) => HubTradeIntent | null;
 }
@@ -169,8 +171,25 @@ export class HubSession {
         this.snap.journal = [...this.snap.journal.slice(-199), message];
     }
 
-    start() {
-        if (this.snap.running || this.inFlight || this.unresolvedPosition) return;
+    start(): boolean {
+        if (this.snap.running) return false;
+        if (this.inFlight || this.unresolvedPosition) {
+            this.log('Cannot start: an earlier order or settlement is unresolved. Check broker transactions.');
+            this.emit();
+            return false;
+        }
+        if (!isAuthorized() || !currentLoginId() || !isDemoAccount(currentLoginId())) {
+            this.log('Trading from this tool is limited to authorized demo accounts.');
+            this.emit();
+            return false;
+        }
+        const duration = this.opts.durationSeconds ?? this.opts.durationTicks ?? 1;
+        if (!this.opts.symbols.length || !Number.isFinite(this.opts.stake) || this.opts.stake <= 0 ||
+            !Number.isInteger(duration) || duration < 1) {
+            this.log('Cannot start: choose a market, a positive stake and a valid duration.');
+            this.emit();
+            return false;
+        }
         this.generation++;
         this.tickTotal = 0;
         this.snap = this.emptySnap();
@@ -178,16 +197,37 @@ export class HubSession {
         this.consecutiveLosses = 0;
         this.log(`Multi-Market Scanner Activated. ${this.opts.symbols.length} Markets`);
         const feed = new TickFeed({
+            onStatus: (connected, error) => {
+                if (!connected && this.snap.running) {
+                    this.log(`Market data disconnected: ${error || 'reconnecting'}.`);
+                    this.emit();
+                }
+            },
+            onUnavailable: (symbol, reason) => {
+                if (this.snap.running) {
+                    this.log(`Market ${symbol}: ${reason}`);
+                    this.emit();
+                }
+            },
             onTick: (symbol, _point, series) => {
+                if (!this.snap.running) return;
+                if (!isAuthorized() || !isDemoAccount(currentLoginId())) {
+                    this.stop('Active account changed. Trading from this tool is limited to authorized demo accounts.');
+                    return;
+                }
                 this.tickTotal += 1;
                 this.snap.tickCount = this.tickTotal;
                 this.snap.marketTicks = { ...this.snap.marketTicks, [symbol]: (this.snap.marketTicks[symbol] || 0) + 1 };
                 this.snap.digits = { ...this.snap.digits, [symbol]: [...series.digits] };
                 this.snap.quotes = { ...this.snap.quotes, [symbol]: series.quotes[series.quotes.length - 1] || 0 };
-                this.hooks.onTick?.(symbol, series);
-                if (!this.inFlight) {
-                    const intent = this.opts.evaluate(symbol, series, this.snap);
-                    if (intent) void this.execute(intent);
+                try {
+                    this.hooks.onTick?.(symbol, series);
+                    if (!this.inFlight) {
+                        const intent = this.opts.evaluate(symbol, series, this.snap);
+                        if (intent) void this.execute(intent);
+                    }
+                } catch (error) {
+                    this.stop(`Strategy stopped: ${error instanceof Error ? error.message : 'evaluation failed'}`);
                 }
                 this.emit();
             },
@@ -196,6 +236,7 @@ export class HubSession {
         feed.setSymbols(this.opts.symbols);
         feed.start();
         this.emit();
+        return true;
     }
 
     stop(reason = 'Bot stopped by user') {
@@ -234,8 +275,17 @@ export class HubSession {
             this.snap.nextStake = this.snap.nextStake || this.opts.stake;
         }
         const stake = amount ?? (this.snap.nextStake || this.opts.stake);
-        const duration = this.opts.durationTicks ?? 1;
+        if (!Number.isFinite(stake) || stake <= 0) {
+            this.inFlight = false;
+            this.snap.busy = false;
+            this.log('Order blocked: stake must be a positive number.');
+            this.emit();
+            return null;
+        }
+        const duration = this.opts.durationSeconds ?? this.opts.durationTicks ?? 1;
+        const durationUnit = this.opts.durationSeconds !== undefined ? 's' : 't';
         let row: HubTradeRow | null = null;
+        let buyInFlight = false;
         try {
             const name = this.opts.nameOf?.(intent.symbol) || intent.symbol;
             this.log(`Buy: ${contractLabel(intent.contractType, intent.barrier)} (${stake.toFixed(2)}) on ${name}`);
@@ -245,7 +295,7 @@ export class HubSession {
                 barrier: intent.barrier,
                 amount: stake,
                 duration,
-                durationUnit: 't',
+                durationUnit,
             });
             if (!quote) {
                 this.log(`Trade error: ${error || 'no quote'}`);
@@ -258,7 +308,9 @@ export class HubSession {
             }
             let buy;
             try {
+                buyInFlight = true;
                 buy = await executeBuy(quote, stake);
+                buyInFlight = false;
             } finally {
                 releaseQuote(quote);
             }
@@ -278,7 +330,7 @@ export class HubSession {
                 buy.contractId,
                 pip,
                 undefined,
-                settlementTimeoutMs(duration, 't')
+                settlementTimeoutMs(duration, durationUnit)
             );
             if ('error' in settle) {
                 this.stop('Settlement unknown. Check the broker before trading again.');
@@ -328,6 +380,17 @@ export class HubSession {
                 market: name,
             });
             return row;
+        } catch (error) {
+            if (buyInFlight || this.unresolvedPosition) {
+                this.unresolvedPosition = true;
+                this.stop('Order or settlement outcome unknown. Check broker transactions before trading again.');
+                this.log('Order or settlement outcome unknown. Check broker transactions before trading again.');
+            } else {
+                const message = error instanceof Error ? error.message : 'unexpected trading error';
+                this.stop(`Trading stopped: ${message}`);
+                this.log(`Trading stopped: ${message}`);
+            }
+            return null;
         } finally {
             this.inFlight = false;
             this.snap.busy = false;
@@ -336,6 +399,8 @@ export class HubSession {
     }
 
     dispose() {
+        // Invalidate a manual quote as well as automatic work when unmounting.
+        this.generation++;
         this.feed?.stop();
         this.feed = null;
         this.snap.running = false;

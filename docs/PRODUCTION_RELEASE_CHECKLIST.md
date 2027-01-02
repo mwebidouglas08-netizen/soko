@@ -60,3 +60,19 @@ or a maximum loss: prices, payouts, order execution, connection failures, concur
 activity or other account activity can differ from the bot's assumptions. Test in a
 demo account, inspect the journal and broker transactions, and stop trading if the
 bot's behavior is unexpected. Do not use a production account to test this feature.
+
+## Automated-bot demo verification
+
+Some Trading Hub tools intentionally accept **demo accounts only**; they now report
+this before starting instead of appearing to trade on a real account. This release
+does not enable real-money orders in those tools. Other trading engines have separate
+live-order controls; inspect each strategy and its risk settings before use.
+
+After deployment, use a demo account to verify each intended bot separately: check
+that its selected market receives fresh ticks, its displayed duration matches the
+broker proposal, a qualifying strategy condition appears, and the transaction journal
+and broker history agree on any demo order and settlement. A strategy may correctly
+wait without placing a trade when its conditions or risk gates are not met. If the
+feed disconnects, an order outcome is unknown, or the account changes, stop and
+reconcile with the broker before restarting. These checks do not establish a trading
+edge or guarantee profits; real-money execution has not been verified in CI.

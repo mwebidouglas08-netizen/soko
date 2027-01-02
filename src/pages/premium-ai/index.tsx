@@ -380,6 +380,7 @@ const PremiumAIPage = observer(() => {
 
     return (
         <main className='ai-bots ai-bots--light'>
+            {snap.lastMessage && <p role='status' aria-live='polite'>{snap.lastMessage}</p>}
             <header className='ai-bots__workspace-bar'>
                 <div>
                     <strong>{strategy.title}</strong>

@@ -1,4 +1,5 @@
 import { WS_SERVERS, isProduction } from '@/components/shared/utils/config/config';
+import { historyPrecision, historyPrices } from './history-values';
 
 const historyURL = (): string => {
     const base = isProduction() ? WS_SERVERS.PRODUCTION : WS_SERVERS.STAGING;
@@ -71,11 +72,9 @@ export const fetchHistoricalTicks = (
                     return;
                 }
                 if (msg.msg_type === 'history' && Array.isArray(msg.history?.prices)) {
-                    if (typeof msg.history.pip_size === 'number') pipSize = msg.history.pip_size;
-                    if (!Number.isInteger(pipSize) || pipSize! < 0 || pipSize! > 10) { finish(`Precision unavailable for ${symbol}`); return; }
-                    for (const price of msg.history.prices) {
-                        const q = Number(price);
-                        if (!Number.isFinite(q)) continue;
+                    pipSize = historyPrecision(msg, pipSize);
+                    if (pipSize === undefined) { finish(`Precision unavailable for ${symbol}`); return; }
+                    for (const q of historyPrices(msg)) {
                         quotes.push(q);
                         digits.push(lastDigitOf(q, pipSize));
                     }

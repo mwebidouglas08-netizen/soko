@@ -25,7 +25,6 @@ export const useHubSession = (createOptions: () => HubSessionOptions): HubSessio
         return () => {
             session.onSnapshot = undefined;
             session.dispose();
-            sessionRef.current = null;
         };
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);

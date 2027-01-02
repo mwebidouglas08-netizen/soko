@@ -1,3 +1,4 @@
+import { historyPrecision, historyPrices } from '../deriv/history-values';
 import { MarketCategory, TradeRecord } from '../core/types';
 import { ContractFamily, SignalAction } from '../core/signal-types';
 import { pipSizeDefault } from '../core/algo-pro-ai';
@@ -310,11 +311,8 @@ export class BulkTraderEngine {
             this.feed.setSymbols([cfg.symbol]);
             try {
                 const hist = await getTicksHistory(cfg.symbol, 40);
-                const prices: number[] = hist?.history?.prices?.map((p: any) => Number(p)) || [];
-                const precision = hist?.history?.pip_size;
-                if (Number.isInteger(precision) && precision >= 0 && precision <= 10) {
-                    this.feed.seed(cfg.symbol, precision, prices.filter(p => Number.isFinite(p)));
-                }
+                const precision = historyPrecision(hist);
+                if (precision !== undefined) this.feed.seed(cfg.symbol, precision, historyPrices(hist));
             } catch {
                 // history warm-up is best-effort
             }

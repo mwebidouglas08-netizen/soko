@@ -94,7 +94,7 @@ const ApexBotPage = observer(() => {
             stake: patch.stake ?? stake,
             takeProfit: patch.takeProfit ?? takeProfit,
             stopLoss: patch.stopLoss ?? stopLoss,
-            martingale: patch.martingale ?? martingale,
+            martingale: martingaleOn ? (patch.martingale ?? martingale) : 1,
         });
     };
 
@@ -128,6 +128,7 @@ const ApexBotPage = observer(() => {
 
     return (
         <div className='combined-bots-shell'>
+            {snap.lastMessage && <p role='status' aria-live='polite'>{snap.lastMessage}</p>}
             <div className='combined-bots-shell__content'>
                 <div className='christmas-gift-container'>
                     <div className='cg-hero'>

@@ -330,11 +330,22 @@ const AutomatedPage = () => {
 
     const statusRow = (card: AutoCard) => {
         const running = runningId === card.id;
+        const sampleSize = snap.digits[card.market]?.length || 0;
+        const required = card.id === 'eo-digits' || card.id === 'ou-digits' ? card.n : WINDOWS;
         const signalFresh = Date.now() - lastSignalAtRef.current < 4000;
-        const live = running && signalFresh;
+        let text = 'Not running';
+        if (running) {
+            if (snap.marketStatus === 'disconnected') text = `Market data disconnected: ${snap.marketError || 'reconnecting'}`;
+            else if (snap.marketStatus === 'unavailable') text = `Market unavailable: ${snap.marketError || 'no data'}`;
+            else if (snap.busy) text = 'Order in progress: awaiting broker response or settlement';
+            else if (snap.marketStatus !== 'live') text = 'Connecting to live market data';
+            else if (sampleSize < required) text = `Collecting live ticks: ${sampleSize} / ${required}`;
+            else if (signalFresh) text = 'Signal received';
+            else text = 'Live data received; waiting for the configured condition';
+        }
         return (
-            <div className={`auto-trader-status-indicator ${live ? 'auto-trader-signal' : 'auto-trader-nosignal'}`}>
-                {live ? '◌ Signal' : '◌ Waiting...'}
+            <div className={`auto-trader-status-indicator ${running && signalFresh ? 'auto-trader-signal' : 'auto-trader-nosignal'}`}>
+                {text}
             </div>
         );
     };
@@ -382,6 +393,7 @@ const AutomatedPage = () => {
                         {reAnalyzeRow(card)}
                         {widgetRow(card)}
                         {startStop(card, 'Stop Auto Trading', 'Start Auto Trading')}
+                        {statusRow(card)}
                     </>
                 );
                 break;
@@ -456,6 +468,7 @@ const AutomatedPage = () => {
                         {reAnalyzeRow(card)}
                         {widgetRow(card)}
                         {startStop(card, 'Stop Auto Trading', 'Start Auto Trading')}
+                        {statusRow(card)}
                     </>
                 );
                 break;

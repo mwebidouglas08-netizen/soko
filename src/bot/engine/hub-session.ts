@@ -55,6 +55,9 @@ export interface HubSessionSnapshot {
     rows: HubTradeRow[];
     journal: string[];
     lastMessage: string;
+    /** Public market-data state for the active session, not the page preview feed. */
+    marketStatus?: 'connecting' | 'live' | 'disconnected' | 'unavailable';
+    marketError?: string;
 }
 
 export interface HubSessionOptions {
@@ -157,6 +160,8 @@ export class HubSession {
             rows: [],
             journal: [],
             lastMessage: '',
+            marketStatus: 'connecting',
+            marketError: '',
         };
     }
 
@@ -203,13 +208,24 @@ export class HubSession {
         this.log(`Multi-Market Scanner Activated. ${this.opts.symbols.length} Markets`);
         const feed = new TickFeed({
             onStatus: (connected, error) => {
-                if (!connected && this.snap.running) {
+                if (!this.snap.running) return;
+                if (!connected) {
+                    this.snap.marketStatus = 'disconnected';
+                    this.snap.marketError = error || 'reconnecting';
+                    this.snap.digits = {};
                     this.log(`Market data disconnected: ${error || 'reconnecting'}.`);
-                    this.emit();
+                } else {
+                    // A connected-but-stale feed has no usable live sample yet.
+                    this.snap.marketStatus = 'connecting';
+                    this.snap.marketError = error || '';
+                    if (error) this.snap.digits = {};
                 }
+                this.emit();
             },
             onUnavailable: (symbol, reason) => {
                 if (this.snap.running) {
+                    this.snap.marketStatus = 'unavailable';
+                    this.snap.marketError = reason;
                     this.log(`Market ${symbol}: ${reason}`);
                     this.emit();
                 }
@@ -220,6 +236,8 @@ export class HubSession {
                     this.stop('Active account changed. Trading from this tool is limited to authorized demo accounts.');
                     return;
                 }
+                this.snap.marketStatus = 'live';
+                this.snap.marketError = '';
                 this.tickTotal += 1;
                 this.snap.tickCount = this.tickTotal;
                 this.snap.marketTicks = { ...this.snap.marketTicks, [symbol]: (this.snap.marketTicks[symbol] || 0) + 1 };

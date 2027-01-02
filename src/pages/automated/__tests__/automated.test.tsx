@@ -100,3 +100,34 @@ it('does not buy a proposal from a previous live-data sample after a feed gap', 
     await act(async () => resolveQuote({ quote: { id: 'q' } }));
     expect(executeBuy).not.toHaveBeenCalled();
 });
+
+it('distinguishes connecting, sample warmup, no matching condition and feed failure on digit cards', () => {
+    render(<AutomatedPage />);
+    const title = 'Even/Odd (Digits)';
+    const root = findCard(title);
+    expect(within(root).getByText('Not running')).toBeInTheDocument();
+    fireEvent.change(within(root).getByLabelText(`${title} stop loss`), { target: { value: '5' } });
+    fireEvent.click(within(root).getByRole('button', { name: /start auto trad/i }));
+    expect(within(root).getByText('Connecting to live market data')).toBeInTheDocument();
+    act(() => feeds[1].onTick('R_100', {}, tick([1, 1, 1])));
+    expect(within(root).getByText('Collecting live ticks: 3 / 5')).toBeInTheDocument();
+    act(() => feeds[1].onTick('R_100', {}, tick([1, 1, 1, 1, 1])));
+    expect(within(root).getByText('Live data received; waiting for the configured condition')).toBeInTheDocument();
+    expect(requestSimpleQuote).not.toHaveBeenCalled();
+    act(() => feeds[1].onUnavailable('R_100', 'Market closed'));
+    expect(within(root).getByText('Market unavailable: Market closed')).toBeInTheDocument();
+    act(() => feeds[1].onStatus(false, 'closed'));
+    expect(within(root).getByText('Market data disconnected: closed')).toBeInTheDocument();
+});
+
+it('shows the real-account restriction instead of an idle waiting indicator', () => {
+    (currentLoginId as jest.Mock).mockReturnValue('CR123');
+    render(<AutomatedPage />);
+    const title = 'Even/Odd (Digits)';
+    const root = findCard(title);
+    fireEvent.change(within(root).getByLabelText(`${title} stop loss`), { target: { value: '5' } });
+    fireEvent.click(within(root).getByRole('button', { name: /start auto trad/i }));
+    expect(screen.getByRole('status')).toHaveTextContent(/limited to authorized demo accounts/i);
+    expect(within(root).getByText('Not running')).toBeInTheDocument();
+    expect(requestSimpleQuote).not.toHaveBeenCalled();
+});

@@ -211,11 +211,22 @@ export const scoreOutcome = (
 
 export const sanitizeParams = (value: Partial<BotParams>): BotParams => ({
     stake: Math.max(0.35, Number.isFinite(value.stake as number) ? (value.stake as number) : 0.5),
-    martingale: Math.max(1, Number.isFinite(value.martingale as number) ? (value.martingale as number) : 2),
+    martingale: Math.min(2, Math.max(1, Number.isFinite(value.martingale as number) ? (value.martingale as number) : 2)),
     numberOfWins: Math.max(1, Math.floor(Number.isFinite(value.numberOfWins as number) ? (value.numberOfWins as number) : 4)),
     stopLoss: Math.max(1, Math.floor(Number.isFinite(value.stopLoss as number) ? (value.stopLoss as number) : 50)),
     useMartingale: !!value.useMartingale,
 });
+
+/** Do not silently reduce an order or its loss budget when launching. */
+export const validateBotParams = (params: BotParams): string | null => {
+    if (!Number.isFinite(params.stake) || params.stake < 0.35) return 'Stake must be at least 0.35.';
+    if (!Number.isFinite(params.stopLoss) || params.stopLoss < 1 || !Number.isInteger(params.stopLoss)) return 'Stop loss must be a whole number of at least 1.';
+    if (params.stake > params.stopLoss) return 'Stake cannot exceed the stop-loss budget.';
+    if (!Number.isFinite(params.martingale) || params.martingale < 1 || params.martingale > 2) return 'Martingale multiplier must be between 1 and 2.';
+    if (params.useMartingale && params.martingale <= 1) return 'Choose a multiplier above 1 for martingale, or turn it off.';
+    if (!Number.isInteger(params.numberOfWins) || params.numberOfWins < 1) return 'Number of wins must be a positive whole number.';
+    return null;
+};
 
 const setField = (doc: Document, name: string, text: string): void => {
     doc.querySelectorAll(`field[name="${name}"]`).forEach(node => {
@@ -266,6 +277,19 @@ export const buildBotXml = (best: Candidate, params: BotParams, template: string
     setField(doc, 'TYPE_LIST', 'both');
     setField(doc, 'RESTARTONERROR', 'FALSE');
     setField(doc, 'PURCHASE_LIST', best.profile.contractType);
+    if (best.profile.category === 'over_under') {
+        // The last-digit recovery filter must follow the selected direction.
+        setField(doc, 'CONDITION', best.profile.contractType === 'DIGITUNDER' ? 'GREATER_OR_EQUAL' : 'LESS_OR_EQUAL');
+    } else {
+        // A digit threshold is unrelated to rise/fall or even/odd. Do not make
+        // those strategies wait for the over/under recovery condition.
+        const stack = doc.querySelector('block[type="before_purchase"] > statement[name="BEFOREPURCHASE_STACK"]');
+        const purchase = stack?.querySelector('block[type="apollo_purchase"]');
+        if (!stack || !purchase) throw new Error('Signal bot purchase template is invalid');
+        const directPurchase = purchase.cloneNode(true);
+        while (stack.firstChild) stack.removeChild(stack.firstChild);
+        stack.appendChild(directPurchase);
+    }
     if (typeof best.profile.barrier === 'number') {
         setVariableNumber(doc, 'Initial Prediction', best.profile.barrier);
         setVariableNumber(doc, 'Recovery Prediction', best.profile.barrier);

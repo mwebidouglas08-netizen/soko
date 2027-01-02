@@ -86,6 +86,18 @@ describe('Signal AI market scanning', () => {
         expect(request).toHaveBeenCalledTimes(SCAN_CONCURRENCY);
         expect(result.candidates).toEqual([]);
     });
+    it('accepts exactly one selected purchase block for even/odd and rise/fall strategies', () => {
+        const block = (type: string, values: Record<string, string>) => ({ type, getFieldValue: (field: string) => values[field] });
+        for (const profile of [PROFILES.even_odd[0], PROFILES.rise_fall[0]]) {
+            const candidate = { symbol: 'S0', marketName: 'Market 0', market: 'forex', submarket: 'major_pairs', profile, finalScore: 70, reasons: [] };
+            const blocks = [block('trade_definition_market', { MARKET_LIST: 'forex', SUBMARKET_LIST: 'major_pairs', SYMBOL_LIST: 'S0' }),
+                block('trade_definition_tradetype', { TRADETYPE_LIST: profile.category === 'rise_fall' ? 'callput' : 'evenodd' }),
+                block('apollo_purchase', { PURCHASE_LIST: profile.contractType })];
+            expect(workspaceMatchesCandidate(blocks, candidate)).toBe(true);
+            blocks[2] = block('apollo_purchase', { PURCHASE_LIST: 'WRONG' });
+            expect(workspaceMatchesCandidate(blocks, candidate)).toBe(false);
+        }
+    });
     it('blocks execution if Blockly silently chooses a different market or purchase type', () => {
         const candidate = { symbol: 'S0', marketName: 'Market 0', market: 'forex', submarket: 'major_pairs', profile: PROFILES.over_under[0], finalScore: 70, reasons: [] };
         const block = (type: string, values: Record<string, string>) => ({ type, getFieldValue: (field: string) => values[field] });

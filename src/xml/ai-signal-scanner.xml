@@ -12,6 +12,7 @@
     <variable id="|Ag{[(Qw/K$g1v=k)zNh">Number of Wins</variable>
     <variable id="2]oO6`(1|9(H8I5QalfU">Stop Loss</variable>
     <variable id=".y;h9Tk8uf./r@9$[8(b">Use Martingale</variable>
+    <variable id="signal-consecutive-losses">Consecutive Losses</variable>
   </variables>
   <block type="trade_definition" id="A#/;j,6f#0U+1=7ki!yj" deletable="false" x="0" y="60">
     <statement name="TRADE_OPTIONS">
@@ -118,9 +119,15 @@
                                       </block>
                                     </value>
                                     <next>
+                                      <block type="variables_set" id="signal-init-loss-count">
+                                        <field name="VAR" id="signal-consecutive-losses">Consecutive Losses</field>
+                                        <value name="VALUE"><block type="math_number"><field name="NUM">0</field></block></value>
+                                        <next>
                                       <block type="procedures_callnoreturn" id="1_q7JCMt?a@xgT]8Ro30">
                                         <mutation xmlns="http://www.w3.org/1999/xhtml" name="Fixed Variables"></mutation>
                                         <data>eULCuB9zGz7u:-(~lcs.</data>
+                                      </block>
+                                        </next>
                                       </block>
                                     </next>
                                   </block>
@@ -197,6 +204,10 @@
                   </block>
                 </value>
                 <next>
+                  <block type="variables_set" id="signal-reset-loss-count">
+                    <field name="VAR" id="signal-consecutive-losses">Consecutive Losses</field>
+                    <value name="VALUE"><block type="math_number"><field name="NUM">0</field></block></value>
+                    <next>
                   <block type="variables_set" id="F,6Wc#FQwt!kT](pd#PP">
                     <field name="VAR" id="L@/b)sz/N}%09a72BPX;">Stake</field>
                     <value name="VALUE">
@@ -225,10 +236,16 @@
                       </block>
                     </next>
                   </block>
+                    </next>
+                  </block>
                 </next>
               </block>
             </statement>
             <statement name="ELSE">
+              <block type="math_change" id="signal-increment-loss-count">
+                <field name="VAR" id="signal-consecutive-losses">Consecutive Losses</field>
+                <value name="DELTA"><shadow type="math_number"><field name="NUM">1</field></shadow></value>
+                <next>
               <block type="variables_set" id="{!LI$=;e;2#:jV|_+nvg">
                 <field name="VAR" id=";u[(nE?!UMz_n_k6~a=z">Prediction</field>
                 <value name="VALUE">
@@ -303,10 +320,12 @@
                   </block>
                 </next>
               </block>
+                </next>
+              </block>
             </statement>
             <next>
               <block type="controls_if" id="(_A)U})Z#q1M-|1NWArN" collapsed="true">
-                <mutation xmlns="http://www.w3.org/1999/xhtml" elseif="1" else="1"></mutation>
+                <mutation xmlns="http://www.w3.org/1999/xhtml" elseif="3" else="1"></mutation>
                 <value name="IF0">
                   <block type="logic_compare" id="#Wtl;*Jf6q~|KaUWHb9P">
                     <field name="OP">GTE</field>
@@ -361,6 +380,28 @@
                     </value>
                   </block>
                 </statement>
+                <!-- Stop before another order if its stake exceeds the remaining loss budget. -->
+                <value name="IF2">
+                  <block type="logic_compare"><field name="OP">GT</field>
+                    <value name="A"><block type="variables_get"><field name="VAR" id="L@/b)sz/N}%09a72BPX;">Stake</field></block></value>
+                    <value name="B"><block type="math_arithmetic"><field name="OP">ADD</field>
+                      <value name="A"><block type="variables_get"><field name="VAR" id="2]oO6`(1|9(H8I5QalfU">Stop Loss</field></block></value>
+                      <value name="B"><block type="total_profit"></block></value>
+                    </block></value>
+                  </block>
+                </value>
+                <statement name="DO2"><block type="text_print"><value name="TEXT"><shadow type="text"><field name="TEXT">Next stake exceeds remaining loss budget. Stopped.</field></shadow></value></block></statement>
+                <!-- Limit martingale to two recovery orders after consecutive losses. -->
+                <value name="IF3">
+                  <block type="logic_operation"><field name="OP">AND</field>
+                    <value name="A"><block type="variables_get"><field name="VAR" id=".y;h9Tk8uf./r@9$[8(b">Use Martingale</field></block></value>
+                    <value name="B"><block type="logic_compare"><field name="OP">GTE</field>
+                      <value name="A"><block type="variables_get"><field name="VAR" id="signal-consecutive-losses">Consecutive Losses</field></block></value>
+                      <value name="B"><block type="math_number"><field name="NUM">3</field></block></value>
+                    </block></value>
+                  </block>
+                </value>
+                <statement name="DO3"><block type="text_print"><value name="TEXT"><shadow type="text"><field name="TEXT">Recovery limit reached after 3 consecutive losses. Stopped.</field></shadow></value></block></statement>
                 <statement name="ELSE">
                   <block type="trade_again" id="tb|5z)8[MTxNZ`:%-k+e"></block>
                 </statement>

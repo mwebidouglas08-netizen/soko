@@ -16,6 +16,7 @@ import {
     decimalsOf,
     playScanChime,
     sanitizeParams,
+    validateBotParams,
     type BotParams,
     type Candidate,
     type Market,
@@ -175,6 +176,8 @@ const AISignalScannerPage = () => {
 
     const launchBot = useCallback(async () => {
         if (!best || launchRef.current) return;
+        const paramsError = validateBotParams(params);
+        if (paramsError) { setLaunchError(paramsError); return; }
         if (run_panel?.is_running || run_panel?.has_open_contract) {
             setLaunchError('Stop the current bot and resolve any open contract before loading another strategy.');
             return;
@@ -460,7 +463,7 @@ const AISignalScannerPage = () => {
                     <div className='signal-ai__config-popup' onClick={e => e.stopPropagation()}>
                         <h3>Bot Parameters</h3>
                         {launchError && <p role='alert'>{launchError}</p>}
-                        <p>The ranking uses past data; it is not a win probability. After a loss, this bot waits for a separate last-digit condition before trading again. It does not rescan automatically. Losses can exceed the stop loss; martingale increases risk. Test on a demo account.</p>
+                        <p>The ranking uses past data; it is not a win probability. The bot uses one selected market and does not rescan while running. Over/under waits for a last-digit condition after a loss; other strategies do not. Martingale is optional, capped at 2× and stops after three consecutive losses (at most two recovery orders). It can rapidly increase losses and does not guarantee recovery. The bot avoids a next stake larger than the remaining loss budget, but losses can still exceed the stop loss. Test on a demo account.</p>
                         <div className='signal-ai__config-body'>
                             <label>
                                 <span>Stake</span>
@@ -474,10 +477,11 @@ const AISignalScannerPage = () => {
                                 />
                             </label>
                             <label>
-                                <span>Martingale</span>
+                                <span>Martingale multiplier (max 2×)</span>
                                 <input
                                     type='number'
                                     min='1'
+                                    max='2'
                                     step='0.1'
                                     value={params.martingale}
                                     onChange={e => setParams(prev => ({ ...prev, martingale: Number(e.target.value) }))}
@@ -507,7 +511,7 @@ const AISignalScannerPage = () => {
                                 />
                             </label>
                             <div className='signal-ai__config-toggle'>
-                                <span>Use Martingale</span>
+                                <span>Use Martingale (higher loss risk)</span>
                                 <button
                                     type='button'
                                     className={`signal-ai__toggle-switch ${params.useMartingale ? 'is-on' : 'is-off'}`}

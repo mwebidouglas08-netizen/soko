@@ -6,6 +6,7 @@ on:
 jobs:
   checks:
     runs-on: ubuntu-latest
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,4 +16,8 @@ jobs:
       - run: npm ci
       - run: npm run type-check
       - run: npm test -- --runInBand --coverage=false
-      - run: npm run build
+      - name: Build and verify output
+        timeout-minutes: 15
+        run: |
+          npm run build
+          test -s dist/index.html

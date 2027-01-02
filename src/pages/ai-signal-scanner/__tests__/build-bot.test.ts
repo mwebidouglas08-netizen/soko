@@ -35,3 +35,19 @@ describe('signal bot output', () => {
         expect(toPrice('1.25')).toBe(1.25);
     });
 });
+
+describe('recovery purchase conditions', () => {
+    const make = (profile: typeof PROFILES.over_under[number]) => new DOMParser().parseFromString(buildBotXml({
+        symbol: 'R_100', marketName: 'R100', market: 'synthetic_index', submarket: 'random_index', profile, finalScore: 70, reasons: [],
+    }, params, template), 'text/xml');
+    it('uses a recovery digit filter matching the over or under direction', () => {
+        expect(make(PROFILES.over_under[0]).querySelector('field[name="CONDITION"]')?.textContent).toBe('LESS_OR_EQUAL');
+        expect(make(PROFILES.over_under[1]).querySelector('field[name="CONDITION"]')?.textContent).toBe('GREATER_OR_EQUAL');
+    });
+    it.each([...PROFILES.even_odd, ...PROFILES.rise_fall])('does not apply an unrelated digit threshold to $label', profile => {
+        const doc = make(profile);
+        expect(doc.querySelector('block[type="before_purchase"] block[type="last_digits_condition"]')).toBeNull();
+        expect(doc.querySelectorAll('block[type="before_purchase"] block[type="apollo_purchase"]')).toHaveLength(1);
+        expect(doc.querySelector('block[type="apollo_purchase"] field[name="PURCHASE_LIST"]')?.textContent).toBe(profile.contractType);
+    });
+});

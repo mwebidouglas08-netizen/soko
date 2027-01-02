@@ -46,3 +46,17 @@ tab, or a different bot. Reloading is **not** reconciliation. Do not start anoth
 bot or position until the broker has confirmed the status of all affected orders.
 This release does not provide automatic broker reconciliation or a shared account-wide
 order lock.
+
+## Signal AI recovery
+
+Signal AI ranks available one-tick markets from historical data; it does not use a
+trained AI model, predict future prices, or automatically rescan after launching the
+Blockly bot. A result is not evidence of an edge or profit. On the generated bot,
+martingale is disabled by default and can be explicitly enabled at a multiplier no
+higher than 2. When enabled, it stops after three consecutive losses, permitting at
+most two recovery orders. The bot also stops before an order whose calculated stake
+exceeds the remaining session loss budget. These safeguards do not guarantee recovery
+or a maximum loss: prices, payouts, order execution, connection failures, concurrent
+activity or other account activity can differ from the bot's assumptions. Test in a
+demo account, inspect the journal and broker transactions, and stop trading if the
+bot's behavior is unexpected. Do not use a production account to test this feature.

@@ -111,3 +111,17 @@ describe('history and streaming lifecycle', () => {
         } finally { global.WebSocket = original; }
     });
 });
+
+describe('interrupted live samples', () => {
+    it('discards pre-gap observations when a tick arrives after a long pause even if the timer was delayed', () => {
+        const clock = jest.spyOn(Date, 'now');
+        try {
+            const feed = new TickFeed(); feed.setSymbols(['R_100']);
+            clock.mockReturnValue(1000);
+            (feed as any).handleMessage({ tick: { symbol: 'R_100', quote: 1.23, pip_size: 2, epoch: 1 } });
+            clock.mockReturnValue(10001);
+            (feed as any).handleMessage({ tick: { symbol: 'R_100', quote: 1.24, pip_size: 2, epoch: 2 } });
+            expect(feed.getSeries('R_100')).toMatchObject({ digits: [4], quotes: [1.24], tickCount: 1, stale: false });
+        } finally { clock.mockRestore(); }
+    });
+});

@@ -76,3 +76,11 @@ wait without placing a trade when its conditions or risk gates are not met. If t
 feed disconnects, an order outcome is unknown, or the account changes, stop and
 reconcile with the broker before restarting. These checks do not establish a trading
 edge or guarantee profits; real-money execution has not been verified in CI.
+
+### Automated cards (demo-only)
+
+- Select an authorized demo account; set a positive stop loss at least equal to the stake. Take profit is optional. Stop loss is a local control and cannot guarantee a maximum loss.
+- Start each of the six cards one at a time and observe a complete live-tick → proposal → purchase → settlement lifecycle on the broker. Percentage and rise/fall cards require 100 fresh live ticks; a matching condition is not guaranteed. No order should be placed merely because a card is running.
+- Verify the chosen market, digit window, condition, contract, barrier, stake, tick duration and re-analysis interval. The last matching signal is reused until a new analysis is due; changing active settings stops the card.
+- Disconnect or switch accounts while a proposal is pending and confirm no purchase follows; check the broker directly for any unknown order or settlement. A rejection stops the automated card and reports the error.
+- These checks do not establish profitability. Automated Hub cards deliberately remain demo-only: unknown-outcome state is not persisted across reloads, other tabs or bot instances, and account-wide broker reconciliation is not implemented. Do not infer real-money readiness from mocked tests or a successful build.

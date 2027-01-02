@@ -1,129 +1,10 @@
 ﻿import { useEffect, useMemo, useRef, useState } from 'react';
-import { HubContractType, HubSessionSnapshot, HubTradeIntent } from '@/bot/engine/hub-session';
+import { HubSessionSnapshot, HubTradeIntent } from '@/bot/engine/hub-session';
 import { useHubSession } from '@/bot/use-hub-session';
 import { SymbolSeries, TickFeed } from '@/bot/deriv/ticks';
 import { VOL_MARKETS } from '../hub/markets';
 import './auto-trader.scss';
-
-type ReAnalyze = 'every_trade' | 'after_every' | 'first_entry' | 'after_loss';
-type Cmp = 'greater' | 'less';
-
-interface AutoCard {
-    id: string;
-    title: string;
-    market: string;
-    n: number;
-    pred: number;
-    checkSide: string;
-    cmp: Cmp;
-    threshold: number;
-    thenType: string;
-    barrier: number;
-    reAnalyze: ReAnalyze;
-    afterN: number;
-    ticks: number;
-    stake: number;
-    martingale: number;
-    pinned: boolean;
-}
-
-const WINDOWS = 100;
-
-const CARDS: AutoCard[] = [
-    { id: 'eo-digits', title: 'Even/Odd (Digits)', market: 'R_100', n: 5, pred: 0, checkSide: 'even', cmp: 'greater', threshold: 60, thenType: 'DIGITEVEN', barrier: 0, reAnalyze: 'after_every', afterN: 3, ticks: 1, stake: 0.5, martingale: 1.2, pinned: false },
-    { id: 'eo-pct', title: 'Even/Odd (Percentages)', market: 'R_100', n: WINDOWS, pred: 0, checkSide: 'even', cmp: 'greater', threshold: 60, thenType: 'DIGITEVEN', barrier: 0, reAnalyze: 'after_every', afterN: 3, ticks: 1, stake: 0.5, martingale: 1.2, pinned: false },
-    { id: 'ou-digits', title: 'Over/Under (Digits)', market: 'R_100', n: 3, pred: 5, checkSide: 'greater than', cmp: 'greater', threshold: 60, thenType: 'DIGITOVER', barrier: 4, reAnalyze: 'after_every', afterN: 3, ticks: 1, stake: 0.5, martingale: 1.2, pinned: false },
-    { id: 'ou-pct', title: 'Over/Under (Percentages)', market: 'R_100', n: WINDOWS, pred: 5, checkSide: 'over', cmp: 'greater', threshold: 60, thenType: 'DIGITOVER', barrier: 5, reAnalyze: 'after_every', afterN: 3, ticks: 1, stake: 0.5, martingale: 1.2, pinned: false },
-    { id: 'rf', title: 'Rise/Fall', market: 'R_100', n: WINDOWS, pred: 0, checkSide: 'rise', cmp: 'greater', threshold: 60, thenType: 'CALL', barrier: 0, reAnalyze: 'after_every', afterN: 3, ticks: 1, stake: 0.5, martingale: 1.2, pinned: false },
-    { id: 'md', title: 'Matches/Differs (5)', market: 'R_100', n: WINDOWS, pred: 5, checkSide: 'matches', cmp: 'greater', threshold: 60, thenType: 'DIGITMATCH', barrier: 5, reAnalyze: 'after_every', afterN: 3, ticks: 1, stake: 0.5, martingale: 1.2, pinned: false },
-];
-
-const evalCard = (card: AutoCard, series: SymbolSeries): HubTradeIntent | null => {
-    const digits = series.digits;
-    const quotes = series.quotes;
-    const symbol = card.market;
-    switch (card.id) {
-        case 'eo-digits': {
-            if (digits.length < card.n) return null;
-            const tail = digits.slice(-card.n);
-            const hit = card.checkSide === 'even' ? tail.every(d => d % 2 === 0) : tail.every(d => d % 2 === 1);
-            if (!hit) return null;
-            return { symbol, contractType: card.thenType as HubContractType };
-        }
-        case 'eo-pct': {
-            if (digits.length < 10) return null;
-            const window = digits.slice(-WINDOWS);
-            const evenPct = (window.filter(d => d % 2 === 0).length * 100) / window.length;
-            const oddPct = 100 - evenPct;
-            const watched = card.checkSide === 'even' ? evenPct : oddPct;
-            const hit = card.cmp === 'greater' ? watched >= card.threshold : watched <= card.threshold;
-            if (!hit) return null;
-            return { symbol, contractType: card.thenType as HubContractType };
-        }
-        case 'ou-digits': {
-            if (!digits.length) return null;
-            const last = digits[digits.length - 1];
-            const hit =
-                card.checkSide === 'greater than' ? last > card.pred : card.checkSide === 'less than' ? last < card.pred : last === card.pred;
-            if (!hit) return null;
-            return { symbol, contractType: card.thenType as HubContractType, barrier: card.barrier };
-        }
-        case 'ou-pct': {
-            if (digits.length < 10) return null;
-            const window = digits.slice(-WINDOWS);
-            const overPct = (window.filter(d => d > card.pred).length * 100) / window.length;
-            const underPct = (window.filter(d => d < card.pred).length * 100) / window.length;
-            const watched = card.checkSide === 'over' ? overPct : underPct;
-            const hit = card.cmp === 'greater' ? watched >= card.threshold : watched <= card.threshold;
-            if (!hit) return null;
-            return { symbol, contractType: card.thenType as HubContractType, barrier: card.pred };
-        }
-        case 'rf': {
-            if (quotes.length < 10) return null;
-            const window = quotes.slice(-WINDOWS);
-            let up = 0;
-            let down = 0;
-            for (let i = 1; i < window.length; i += 1) {
-                if (window[i] > window[i - 1]) up += 1;
-                else if (window[i] < window[i - 1]) down += 1;
-            }
-            const total = Math.max(1, up + down);
-            const risePct = (up * 100) / total;
-            const fallPct = (down * 100) / total;
-            const watched = card.checkSide === 'rise' ? risePct : fallPct;
-            const hit = card.cmp === 'greater' ? watched >= card.threshold : watched <= card.threshold;
-            if (!hit) return null;
-            return { symbol, contractType: card.thenType as HubContractType };
-        }
-        case 'md': {
-            if (digits.length < 10) return null;
-            const window = digits.slice(-WINDOWS);
-            const matchPct = (window.filter(d => d === card.pred).length * 100) / window.length;
-            const differPct = 100 - matchPct;
-            const watched = card.checkSide === 'matches' ? matchPct : differPct;
-            const hit = card.cmp === 'greater' ? watched >= card.threshold : watched <= card.threshold;
-            if (!hit) return null;
-            return { symbol, contractType: card.thenType as HubContractType, barrier: card.pred };
-        }
-        default:
-            return null;
-    }
-};
-
-const evalGate = (card: AutoCard, state: HubSessionSnapshot): boolean => {
-    const n = state.trades;
-    const lastLoss = state.rows[0]?.result === 'loss';
-    switch (card.reAnalyze) {
-        case 'every_trade':
-            return true;
-        case 'first_entry':
-            return n === 0;
-        case 'after_loss':
-            return lastLoss;
-        default:
-            return n > 0 && n % Math.max(1, card.afterN) === 0;
-    }
-};
+import { AutoCard, CARDS, CardSignal, Cmp, ReAnalyze, WINDOWS } from './strategy';
 
 const SquaresIcon = () => (
     <svg xmlns='http://www.w3.org/2000/svg' fill='none' viewBox='0 0 32 32' width='32' height='32' role='img' aria-hidden='true'>
@@ -209,6 +90,8 @@ const AutomatedPage = () => {
     const runningIdRef = useRef<string | null>(null);
     runningIdRef.current = runningId;
     const lastSignalAtRef = useRef(0);
+    const signalRef = useRef(new CardSignal());
+    const [configError, setConfigError] = useState('');
 
     const { session, snap } = useHubSession(() => ({
         symbols: ['1HZ100V'],
@@ -218,13 +101,14 @@ const AutomatedPage = () => {
         stopLoss: 0,
         durationTicks: 1,
         nameOf: s => VOL_MARKETS.find(m => m.symbol === s)?.name || s,
+        stopOnOrderError: true,
+        requireFreshSignal: true,
         evaluate: (symbol: string, series: SymbolSeries, state: HubSessionSnapshot): HubTradeIntent | null => {
             const id = runningIdRef.current;
             if (!id) return null;
             const card = cardsRef.current.find(c => c.id === id);
             if (!card || card.market !== symbol) return null;
-            if (!evalGate(card, state)) return null;
-            const intent = evalCard(card, series);
+            const intent = signalRef.current.evaluate(card, series, state);
             if (intent) lastSignalAtRef.current = Date.now();
             return intent;
         },
@@ -237,7 +121,11 @@ const AutomatedPage = () => {
     }, [snap.running]);
 
     useEffect(() => {
-        const feed = new TickFeed({ onTick: () => setTickSeq(v => v + 1) });
+        const feed = new TickFeed({
+            onTick: () => setTickSeq(v => v + 1),
+            onStatus: () => setTickSeq(v => v + 1),
+            onUnavailable: () => setTickSeq(v => v + 1),
+        });
         feedRef.current = feed;
         feed.setSymbols(Array.from(new Set(cardsRef.current.map(c => c.market))));
         feed.start();
@@ -253,22 +141,45 @@ const AutomatedPage = () => {
     }, [marketsKey]);
 
     const updateCard = (id: string, patch: Partial<AutoCard>) => {
+        if (runningIdRef.current === id && Object.keys(patch).some(key => key !== 'pinned')) {
+            runningIdRef.current = null;
+            setRunningId(null);
+            session.stop('Settings changed. Review them and restart the bot.');
+        }
         setCards(prev => prev.map(c => (c.id === id ? { ...c, ...patch } : c)));
     };
 
     const startCard = (card: AutoCard) => {
         if (snap.running) session.stop();
         lastSignalAtRef.current = 0;
+        signalRef.current = new CardSignal();
+        if (!Number.isFinite(card.stopLoss) || card.stopLoss <= 0 || card.stopLoss < card.stake ||
+            !Number.isFinite(card.takeProfit) || card.takeProfit < 0 || !Number.isFinite(card.stake) || card.stake <= 0 ||
+            !Number.isFinite(card.martingale) || card.martingale < 1 || !Number.isInteger(card.ticks) || card.ticks < 1 ||
+            !Number.isInteger(card.n) || card.n < 1 || !Number.isInteger(card.afterN) || card.afterN < 1 ||
+            !Number.isFinite(card.threshold) || card.threshold < 0 || card.threshold > 100 ||
+            !Number.isInteger(card.pred) || card.pred < 0 || card.pred > 9 || !Number.isInteger(card.barrier) || card.barrier < 0 || card.barrier > 9) {
+            runningIdRef.current = null;
+            setRunningId(null);
+            setConfigError('Enter valid settings and a positive stop loss at least as large as the stake.');
+            return;
+        }
+        setConfigError('');
         session.updateOptions({
             symbols: [card.market],
             stake: card.stake,
             durationTicks: card.ticks,
             martingale: card.martingale,
+            stopLoss: card.stopLoss,
+            takeProfit: card.takeProfit,
         });
-        setRunningId(session.start() ? card.id : null);
+        runningIdRef.current = card.id;
+        if (!session.start()) runningIdRef.current = null;
+        setRunningId(runningIdRef.current);
     };
 
     const stopCard = () => {
+        runningIdRef.current = null;
         setRunningId(null);
         session.stop();
     };
@@ -361,7 +272,7 @@ const AutomatedPage = () => {
 
     const currentTick = (card: AutoCard) => {
         const s = series(card.market);
-        const q = s?.quotes.length ? s.quotes[s.quotes.length - 1] : null;
+        const q = s && !s.stale && s.quotes.length ? s.quotes[s.quotes.length - 1] : null;
         return <div className='auto-trader-current-tick'>{q === null ? '—' : q.toFixed(s?.pipSize ?? 2)}</div>;
     };
 
@@ -393,6 +304,14 @@ const AutomatedPage = () => {
                 <small>Martingale</small>
                 <input className='auto-trader-custom-prediction' type='number' min='1' step='0.1' value={card.martingale} onChange={e => updateCard(card.id, { martingale: Math.max(1, Number(e.target.value)) })} />
             </div>
+            <label className='auto-trader-mobile-widget__amount auto-trader-mobile-widget__button'>
+                <small>Stop loss (required)</small>
+                <input aria-label={`${card.title} stop loss`} type='number' min='0' step='0.1' value={card.stopLoss} onChange={e => updateCard(card.id, { stopLoss: Number(e.target.value) })} />
+            </label>
+            <label className='auto-trader-mobile-widget__amount auto-trader-mobile-widget__button'>
+                <small>Take profit (0 disables)</small>
+                <input aria-label={`${card.title} take profit`} type='number' min='0' step='0.1' value={card.takeProfit} onChange={e => updateCard(card.id, { takeProfit: Number(e.target.value) })} />
+            </label>
         </div>
     );
 
@@ -686,6 +605,9 @@ const AutomatedPage = () => {
 
     return (
         <div className='auto-trader-container'>
+            <p>Demo accounts only. Trading can lose money; martingale increases risk. Stop losses are not guaranteed.</p>
+            <p>Percentage and rise/fall strategies wait for 100 live ticks. The last matching signal is reused between re-analysis points. Changing an active card stops it; restart after reviewing settings. Only one card can run at a time.</p>
+            {configError && <p role='alert'>{configError}</p>}
             {snap.lastMessage && <p role='status' aria-live='polite'>{snap.lastMessage}</p>}
             <div className='auto-trader-interface'>
                 <div className='auto-trader-cards-container'>{ordered.map(renderCard)}</div>

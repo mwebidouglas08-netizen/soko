@@ -179,3 +179,35 @@ describe('HubSession unexpected errors', () => {
         expect(session.getSnapshot().lastMessage).toMatch(/prior position/);
     });
 });
+
+describe('HubSession automated safeguards', () => {
+    let events: any;
+    beforeEach(() => {
+        jest.clearAllMocks();
+        (isAuthorized as jest.Mock).mockReturnValue(true);
+        (currentLoginId as jest.Mock).mockReturnValue('VRTC123');
+        (currentSocket as jest.Mock).mockReturnValue('socket');
+        (TickFeed as jest.Mock).mockImplementation((handlers: any) => {
+            events = handlers;
+            return { setSymbols: jest.fn(), start: jest.fn(), stop: jest.fn(), getSeries: () => ({ pipSize: 2 }) };
+        });
+    });
+    it('stops if the selected demo account changes to a different demo account', () => {
+        const session = new HubSession({ ...options, evaluate: () => intent });
+        expect(session.start()).toBe(true);
+        (currentLoginId as jest.Mock).mockReturnValue('VRTC456');
+        events.onTick('R_100', {}, { digits: [2], quotes: [1.22] });
+        expect(session.getSnapshot().running).toBe(false);
+        expect(requestSimpleQuote).not.toHaveBeenCalled();
+    });
+    it('stops an automated session on a rejected proposal instead of retrying each tick', async () => {
+        (requestSimpleQuote as jest.Mock).mockResolvedValue({ error: 'Market is closed' });
+        const session = new HubSession({ ...options, stopOnOrderError: true, evaluate: () => intent });
+        expect(session.start()).toBe(true);
+        events.onTick('R_100', {}, { digits: [2], quotes: [1.22] });
+        await new Promise(resolve => setTimeout(resolve, 0));
+        expect(session.getSnapshot()).toMatchObject({ running: false, lastMessage: 'Trade error: Market is closed' });
+        events.onTick('R_100', {}, { digits: [2], quotes: [1.22] });
+        expect(requestSimpleQuote).toHaveBeenCalledTimes(1);
+    });
+});

@@ -22,7 +22,7 @@ const parseCandles = candles => (Array.isArray(candles) ? candles.map(t => parse
 
 const updateTicks = (ticks, newTick) => {
     const list = Array.isArray(ticks) ? ticks : [];
-    if (!newTick || !Number.isFinite(newTick.epoch)) return list;
+    if (!newTick || !Number.isFinite(newTick.epoch) || !Number.isFinite(newTick.quote)) return list;
     const last = getLast(list);
     if (last && Number.isFinite(last.epoch) && last.epoch >= newTick.epoch) return list;
     if (list.length === 0) return [newTick];
@@ -146,38 +146,29 @@ export default class TicksService {
 
     async unsubscribeIfEmptyListeners(options) {
         const { symbol, granularity } = options;
-
-        let needToUnsubscribe = false;
-
-        const tickListener = this.tickListeners.get(symbol);
-
-        if (tickListener && !tickListener.size) {
+        const subscriptionsToForget = [];
+        const tickListeners = this.tickListeners.get(symbol);
+        if (tickListeners && !tickListeners.size) {
             this.tickListeners = this.tickListeners.delete(symbol);
             this.ticks = this.ticks.delete(symbol);
-            needToUnsubscribe = true;
+            const id = this.subscriptions.getIn(['tick', symbol]);
+            if (id) subscriptionsToForget.push(id);
+            this.subscriptions = this.subscriptions.deleteIn(['tick', symbol]);
+            this.ticks_history_promise = null;
         }
 
-        const ohlcListener = this.ohlcListeners.getIn([symbol, Number(granularity)]);
-
-        if (ohlcListener && !ohlcListener.size) {
-            this.ohlcListeners = this.ohlcListeners.deleteIn([symbol, Number(granularity)]);
-            this.candles = this.candles.deleteIn([symbol, Number(granularity)]);
-            needToUnsubscribe = true;
+        const candleGranularity = Number(granularity);
+        const ohlcListeners = this.ohlcListeners.getIn([symbol, candleGranularity]);
+        if (ohlcListeners && !ohlcListeners.size) {
+            this.ohlcListeners = this.ohlcListeners.deleteIn([symbol, candleGranularity]);
+            this.candles = this.candles.deleteIn([symbol, candleGranularity]);
+            const id = this.subscriptions.getIn(['ohlc', symbol, candleGranularity]);
+            if (id) subscriptionsToForget.push(id);
+            this.subscriptions = this.subscriptions.deleteIn(['ohlc', symbol, candleGranularity]);
+            this.candles_promise = null;
         }
 
-        if (needToUnsubscribe) {
-            await this.unsubscribeAllAndSubscribeListeners(symbol);
-        }
-    }
-
-    unsubscribeAllAndSubscribeListeners(symbol) {
-        const ohlcSubscriptions = this.subscriptions.getIn(['ohlc', symbol]);
-
-        const subscription = [...(ohlcSubscriptions ? Array.from(ohlcSubscriptions.values()) : [])];
-
-        Promise.all(subscription.map(id => doUntilDone(() => api_base.api.forget(id))));
-
-        this.subscriptions = new Map();
+        await Promise.all(subscriptionsToForget.map(id => doUntilDone(() => api_base.api.forget(id))));
     }
 
     updateTicksAndCallListeners(symbol, ticks) {
@@ -211,9 +202,15 @@ export default class TicksService {
             const subscription = api_base.api.onMessage().subscribe(({ data }) => {
                 if (data.msg_type === 'tick') {
                     const { tick } = data;
-                    const { symbol, id } = tick;
-                    if (this.ticks.has(symbol)) {
-                        this.subscriptions = this.subscriptions.setIn(['tick', symbol], id);
+                    if (!tick) return;
+                    const symbol = tick.symbol || data.echo_req?.ticks_history || data.echo_req?.ticks;
+                    const id = data.subscription?.id || tick.id;
+                    if (typeof symbol === 'string' && this.ticks.has(symbol)) {
+                        if (id) this.subscriptions = this.subscriptions.setIn(['tick', symbol], id);
+                        if (Number.isInteger(tick.pip_size) && tick.pip_size >= 0 && tick.pip_size <= 20) {
+                            this.pipSizes = { ...this.pipSizes, [symbol]: tick.pip_size };
+                        }
+                        if (tick.epoch == null || tick.quote == null) return;
                         this.updateTicksAndCallListeners(symbol, updateTicks(this.ticks.get(symbol), parseTick(tick)));
                     }
                 }
@@ -276,9 +273,9 @@ export default class TicksService {
             granularity: granularity ? Number(granularity) : undefined,
             style,
         };
-        return new Promise(resolve => {
+        return new Promise((resolve, reject) => {
             if (!api_base.api) {
-                resolve([]);
+                reject(new Error('Market data connection is unavailable.'));
                 return;
             }
             doUntilDone(() => api_base.api.send(request_object), ['AlreadySubscribed'], api_base)
@@ -286,6 +283,10 @@ export default class TicksService {
                     try {
                         if (style === 'ticks') {
                             const ticks = historyToTicks(r?.history);
+                            if (Number.isInteger(r?.pip_size) && r.pip_size >= 0 && r.pip_size <= 20) {
+                                this.pipSizes = { ...this.pipSizes, [symbol]: r.pip_size };
+                            }
+                            if (r?.subscription?.id) this.subscriptions = this.subscriptions.setIn(['tick', symbol], r.subscription.id);
                             this.updateTicksAndCallListeners(symbol, ticks);
                             resolve(ticks);
                         } else {
@@ -294,7 +295,7 @@ export default class TicksService {
                             resolve(candles);
                         }
                     } catch (e) {
-                        resolve([]);
+                        reject(e);
                     }
                 })
                 .catch(error => {
@@ -304,7 +305,7 @@ export default class TicksService {
                         } else if (style === 'candles' && this.candles.hasIn([symbol, Number(granularity)])) {
                             resolve(this.candles.getIn([symbol, Number(granularity)]) || []);
                         } else {
-                            resolve([]);
+                            reject(error);
                         }
                         return;
                     }
@@ -313,7 +314,7 @@ export default class TicksService {
                     } else if (style === 'candles' && this.candles.hasIn([symbol, Number(granularity)])) {
                         resolve(this.candles.getIn([symbol, Number(granularity)]) || []);
                     } else {
-                        resolve([]);
+                        reject(error);
                     }
                 });
         });

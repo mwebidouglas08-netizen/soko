@@ -61,6 +61,7 @@ it('requires an explicit loss budget and stops when active settings change', asy
     const root = findCard(title);
     fireEvent.click(within(root).getByRole('button', { name: /start auto trad/i }));
     expect(screen.getByRole('alert')).toHaveTextContent(/positive stop loss/i);
+    expect(within(root).getByText(/Not running:.*positive stop loss/i)).toBeInTheDocument();
     expect(feeds).toHaveLength(1);
     fireEvent.change(within(root).getByLabelText(`${title} stop loss`), { target: { value: '5' } });
     fireEvent.click(within(root).getByRole('button', { name: /start auto trad/i }));
@@ -128,6 +129,18 @@ it('shows the real-account restriction instead of an idle waiting indicator', ()
     fireEvent.change(within(root).getByLabelText(`${title} stop loss`), { target: { value: '5' } });
     fireEvent.click(within(root).getByRole('button', { name: /start auto trad/i }));
     expect(screen.getByRole('status')).toHaveTextContent(/limited to authorized demo accounts/i);
-    expect(within(root).getByText('Not running')).toBeInTheDocument();
+    expect(within(root).getByText(/Not running:.*limited to authorized demo accounts/i)).toBeInTheDocument();
     expect(requestSimpleQuote).not.toHaveBeenCalled();
+});
+
+it('shows an execution failure on the card that stopped', async () => {
+    (requestSimpleQuote as jest.Mock).mockResolvedValue({ quote: null, error: 'Market closed' });
+    render(<AutomatedPage />);
+    const title = 'Even/Odd (Digits)';
+    const root = findCard(title);
+    fireEvent.change(within(root).getByLabelText(`${title} stop loss`), { target: { value: '5' } });
+    fireEvent.click(within(root).getByRole('button', { name: /start auto trad/i }));
+    act(() => feeds[1].onTick('R_100', {}, tick(Array(5).fill(2))));
+    await waitFor(() => expect(within(root).getByText(/Not running:.*Market closed/i)).toBeInTheDocument());
+    expect(executeBuy).not.toHaveBeenCalled();
 });

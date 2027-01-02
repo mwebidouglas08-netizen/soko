@@ -10,6 +10,8 @@ export interface SymbolSeries {
     lastTickAt: number;
     tickCount: number;
     stale: boolean;
+    /** Increments when continuity of the live sample is lost. */
+    sampleVersion?: number;
     /** True once historical ticks have been pre-loaded for this symbol. */
     seeded?: boolean;
     /**
@@ -29,7 +31,7 @@ export interface TickFeedEvents {
 
 const MAX_DIGITS = 2000;
 const MAX_QUOTES = 500;
-const STALE_MS = 8000;
+export const STALE_MS = 8000;
 const RECONNECT_MS = 2500;
 const validPrecision = (value: unknown): value is number =>
     typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 10;
@@ -199,6 +201,7 @@ export class TickFeed {
             for (const series of this.series.values()) {
                 series.digits = [];
                 series.quotes = [];
+                series.sampleVersion = (series.sampleVersion || 0) + 1;
                 series.lastEpoch = 0;
                 series.lastTickAt = 0;
                 series.tickCount = 0;
@@ -320,6 +323,8 @@ export class TickFeed {
             if (series.pipSize !== -1 && series.pipSize !== t.pip_size) {
                 series.digits = [];
                 series.quotes = [];
+                series.tickCount = 0;
+                series.sampleVersion = (series.sampleVersion || 0) + 1;
             }
             series.pipSize = t.pip_size;
         }
@@ -329,6 +334,15 @@ export class TickFeed {
         }
         const epoch = Number(t.epoch) || Math.floor(Date.now() / 1000);
         if (epoch <= series.lastEpoch) return;
+        // A timer may have been delayed while the tab was suspended. Never
+        // stitch observations from before a long interruption into a new sample.
+        if (series.lastTickAt && Date.now() - series.lastTickAt > STALE_MS) {
+            series.digits = [];
+            series.quotes = [];
+            series.tickCount = 0;
+            series.sampleVersion = (series.sampleVersion || 0) + 1;
+            series.seeded = false;
+        }
         series.lastEpoch = epoch;
         series.lastTickAt = Date.now();
         series.stale = false;
@@ -360,6 +374,11 @@ export class TickFeed {
             const wasStale = series.stale;
             series.stale = now - series.lastTickAt > STALE_MS;
             if (!wasStale && series.stale) {
+                series.digits = [];
+                series.quotes = [];
+                series.tickCount = 0;
+                series.sampleVersion = (series.sampleVersion || 0) + 1;
+                series.seeded = false;
                 this.events.onStatus?.(this.socket?.readyState === WebSocket.OPEN, `No ticks for ${series.symbol}`);
             }
         }

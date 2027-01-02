@@ -1,4 +1,4 @@
-import { TickFeed, SymbolSeries } from '../deriv/ticks';
+import { TickFeed, SymbolSeries, STALE_MS } from '../deriv/ticks';
 import { soundService } from '@/services/sound-service';
 import { voiceService } from '@/services/voice-service';
 import {
@@ -68,6 +68,10 @@ export interface HubSessionOptions {
     /** When set, duration is in seconds rather than ticks. */
     durationSeconds?: number;
     nameOf?: (symbol: string) => string;
+    /** Stop automatic trading on a rejected proposal or buy rather than retrying every tick. */
+    stopOnOrderError?: boolean;
+    /** Discard an automatic proposal if the tick which triggered it is stale. */
+    requireFreshSignal?: boolean;
     evaluate: (symbol: string, series: SymbolSeries, state: HubSessionSnapshot) => HubTradeIntent | null;
 }
 
@@ -190,6 +194,7 @@ export class HubSession {
             this.emit();
             return false;
         }
+        const sessionLogin = currentLoginId();
         this.generation++;
         this.tickTotal = 0;
         this.snap = this.emptySnap();
@@ -211,7 +216,7 @@ export class HubSession {
             },
             onTick: (symbol, _point, series) => {
                 if (!this.snap.running) return;
-                if (!isAuthorized() || !isDemoAccount(currentLoginId())) {
+                if (!isAuthorized() || currentLoginId() !== sessionLogin || !isDemoAccount(currentLoginId())) {
                     this.stop('Active account changed. Trading from this tool is limited to authorized demo accounts.');
                     return;
                 }
@@ -224,7 +229,7 @@ export class HubSession {
                     this.hooks.onTick?.(symbol, series);
                     if (!this.inFlight) {
                         const intent = this.opts.evaluate(symbol, series, this.snap);
-                        if (intent) void this.execute(intent);
+                        if (intent) void this.execute(intent, undefined, false, series.lastTickAt, series.sampleVersion ?? 0);
                     }
                 } catch (error) {
                     this.stop(`Strategy stopped: ${error instanceof Error ? error.message : 'evaluation failed'}`);
@@ -254,7 +259,7 @@ export class HubSession {
         return this.execute(intent, amount, true);
     }
 
-    private async execute(intent: HubTradeIntent, amount?: number, manual = false): Promise<HubTradeRow | null> {
+    private async execute(intent: HubTradeIntent, amount?: number, manual = false, signalTickAt?: number, signalSampleVersion?: number): Promise<HubTradeRow | null> {
         if (this.inFlight || this.unresolvedPosition) {
             this.log('Order blocked: a prior position is still open or has an unknown outcome.');
             this.emit();
@@ -298,13 +303,23 @@ export class HubSession {
                 durationUnit,
             });
             if (!quote) {
-                this.log(`Trade error: ${error || 'no quote'}`);
+                const message = `Trade error: ${error || 'no quote'}`;
+                if (!manual && this.opts.stopOnOrderError) this.stop(message);
+                else this.log(message);
                 return null;
             }
             if (generation !== this.generation || !isAuthorized() || currentLoginId() !== login || currentSocket() !== socket || (!manual && !this.snap.running)) {
                 releaseQuote(quote);
                 this.log('Order cancelled before purchase: session stopped or account changed.');
                 return null;
+            }
+            if (!manual && this.opts.requireFreshSignal) {
+                const live = this.feed?.getSeries(intent.symbol);
+                if (!signalTickAt || Date.now() - signalTickAt > STALE_MS || !live || live.stale || !live.lastTickAt || (live.sampleVersion ?? 0) !== signalSampleVersion) {
+                    releaseQuote(quote);
+                    this.log('Order cancelled: the triggering market tick is no longer fresh.');
+                    return null;
+                }
             }
             let buy;
             try {
@@ -321,7 +336,9 @@ export class HubSession {
                 return null;
             }
             if (buy.error || !buy.contractId) {
-                this.log(`Trade error: ${buy.error || 'buy failed'}`);
+                const message = `Trade error: ${buy.error || 'buy failed'}`;
+                if (!manual && this.opts.stopOnOrderError) this.stop(message);
+                else this.log(message);
                 return null;
             }
             this.unresolvedPosition = true;

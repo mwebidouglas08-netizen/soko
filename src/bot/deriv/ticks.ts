@@ -169,6 +169,7 @@ export class TickFeed {
         try {
             this.socket = new WebSocket(socketURL());
         } catch {
+            this.events.onStatus?.(false, 'Unable to open market data connection');
             this.scheduleReconnect();
             return;
         }
@@ -212,7 +213,8 @@ export class TickFeed {
             this.scheduleReconnect();
         };
         ws.onerror = () => {
-            // onclose fires next
+            if (this.socket === ws) this.events.onStatus?.(false, 'Market data connection error');
+            // onclose handles reconnection
         };
     }
 

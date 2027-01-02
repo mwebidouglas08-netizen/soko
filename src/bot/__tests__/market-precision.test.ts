@@ -125,3 +125,22 @@ describe('interrupted live samples', () => {
         } finally { clock.mockRestore(); }
     });
 });
+
+describe('market data connection diagnostics', () => {
+    it('reports a WebSocket constructor failure instead of silently waiting', () => {
+        const original = global.WebSocket;
+        jest.useFakeTimers();
+        (global as any).WebSocket = class { constructor() { throw new Error('blocked'); } };
+        try {
+            const onStatus = jest.fn();
+            const feed = new TickFeed({ onStatus });
+            feed.setSymbols(['R_100']);
+            feed.start();
+            expect(onStatus).toHaveBeenCalledWith(false, 'Unable to open market data connection');
+            feed.stop();
+        } finally {
+            global.WebSocket = original;
+            jest.useRealTimers();
+        }
+    });
+});

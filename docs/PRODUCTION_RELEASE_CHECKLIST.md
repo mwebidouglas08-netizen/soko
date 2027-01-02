@@ -84,3 +84,17 @@ edge or guarantee profits; real-money execution has not been verified in CI.
 - Verify the chosen market, digit window, condition, contract, barrier, stake, tick duration and re-analysis interval. The last matching signal is reused until a new analysis is due; changing active settings stops the card.
 - Disconnect or switch accounts while a proposal is pending and confirm no purchase follows; check the broker directly for any unknown order or settlement. A rejection stops the automated card and reports the error.
 - These checks do not establish profitability. Automated Hub cards deliberately remain demo-only: unknown-outcome state is not persisted across reloads, other tabs or bot instances, and account-wide broker reconciliation is not implemented. Do not infer real-money readiness from mocked tests or a successful build.
+
+### Automated waiting diagnostics
+
+The active card now distinguishes a connecting or disconnected execution feed,
+an unavailable market, live sample collection, a condition that has not matched,
+and an order awaiting the broker. The board's preview feed is separate; a moving
+preview price alone does not prove the active execution feed or trading socket works.
+
+`NEXT_PUBLIC_DERIV_ENV` must match at build and serverless runtime. When unset,
+the public feed, account API, and OAuth now all default to production; configure
+`preview` explicitly for staging. Check the deployed project's environment and
+OAuth app/redirect registration separately; a successful build does not verify them.
+Always verify a full order lifecycle with an authorized demo account and compare
+the broker's transaction history; a live feed or matching signal is not itself a trade.

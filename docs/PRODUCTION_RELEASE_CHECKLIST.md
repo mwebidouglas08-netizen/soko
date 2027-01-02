@@ -98,3 +98,10 @@ the public feed, account API, and OAuth now all default to production; configure
 OAuth app/redirect registration separately; a successful build does not verify them.
 Always verify a full order lifecycle with an authorized demo account and compare
 the broker's transaction history; a live feed or matching signal is not itself a trade.
+
+### Automated / Bot Builder wait diagnostics
+
+- Automated cards start with stop loss set to zero; enter a positive stop loss at least equal to the stake before pressing Start. Start rejections and stop reasons appear on the selected card. These controls remain demo-only.
+- In Bot Builder, the generic running message does not prove a live tick or a valid purchase condition. Check the journal, selected market, live ticks and account connection. Signal AI uses the selected market and contract; its over/under recovery filter can deliberately wait for several matching digits after a loss.
+- Changes to tick monitoring and the scope watcher have regression tests using simulated services. Verify market switching, real tick updates, Signal AI launch and settlement on an authorized demo account before release. These tests are not broker-connected and do not establish production reliability or profitability.
+- Do not enable real-account Hub trading until unknown buy outcomes and open positions are reconciled across reloads, tabs and bot sessions. Automated retries, concurrent bots and disconnections need broker-connected verification. Never use a real order as a connectivity test.

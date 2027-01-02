@@ -9,33 +9,42 @@ import { getDirection, getLastDigit } from '../utils/helpers';
 import { expectPositiveInteger } from '../utils/sanitize';
 import * as constants from './state/constants';
 
-let tickListenerKey;
-
 export default Engine =>
     class Ticks extends Engine {
-        async watchTicks(symbol) {
-            if (symbol && this.symbol !== symbol) {
-                this.symbol = symbol;
-                const { ticksService } = this.$scope;
+        watchTicks(symbol) {
+            if (!symbol) return Promise.resolve();
+            this.symbol = symbol;
+            this.tickMonitorDesired = symbol;
+            if (this.tickMonitorPending) return this.tickMonitorPending;
 
-                await ticksService.stopMonitor({
-                    symbol,
-                    key: tickListenerKey,
-                });
-                const callback = ticks => {
-                    if (this.is_proposal_subscription_required) {
-                        this.checkProposalReady();
+            const { ticksService } = this.$scope;
+            const updateMonitor = async () => {
+                while (this.tickMonitorSymbol !== this.tickMonitorDesired || !this.tickMonitorKey) {
+                    const target = this.tickMonitorDesired;
+                    if (this.tickMonitorKey) {
+                        const oldSymbol = this.tickMonitorSymbol;
+                        const oldKey = this.tickMonitorKey;
+                        this.tickMonitorKey = undefined;
+                        this.tickMonitorSymbol = undefined;
+                        await ticksService.stopMonitor({ symbol: oldSymbol, key: oldKey });
                     }
-                    const list = Array.isArray(ticks) ? ticks : [];
-                    const lastTick = list.length ? list[list.length - 1] : null;
-                    if (lastTick && Number.isFinite(lastTick.epoch)) {
-                        this.store.dispatch({ type: constants.NEW_TICK, payload: lastTick.epoch });
-                    }
-                };
-
-                const key = await ticksService.monitor({ symbol, callback });
-                tickListenerKey = key;
-            }
+                    const callback = ticks => {
+                        // Ignore any late callback from a monitor being replaced.
+                        if (this.tickMonitorDesired !== target) return;
+                        if (this.is_proposal_subscription_required) this.checkProposalReady();
+                        const list = Array.isArray(ticks) ? ticks : [];
+                        const lastTick = list.length ? list[list.length - 1] : null;
+                        if (lastTick && Number.isFinite(lastTick.epoch)) {
+                            this.store.dispatch({ type: constants.NEW_TICK, payload: lastTick.epoch });
+                        }
+                    };
+                    const key = await ticksService.monitor({ symbol: target, callback });
+                    this.tickMonitorKey = key;
+                    this.tickMonitorSymbol = target;
+                }
+            };
+            this.tickMonitorPending = updateMonitor().finally(() => { this.tickMonitorPending = undefined; });
+            return this.tickMonitorPending;
         }
 
         checkTicksPromiseExists() {

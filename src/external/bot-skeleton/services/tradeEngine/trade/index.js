@@ -33,30 +33,24 @@ const watchDuring = store =>
         passFlag: 'openContract',
     });
 
-/* The watchScope function is called randomly and resets the prevTick
- * which leads to the same problem we try to solve. So prevTick is isolated
- */
-let prevTick;
-const watchScope = ({ store, stopScope, passScope, passFlag }) => {
-    // in case watch is called after stop is fired
-    if (store.getState().scope === stopScope) {
-        return Promise.resolve(false);
-    }
+// Each wait tracks its own last tick. State changes must also wake a waiter
+// when its scope ends, even if no additional market tick arrives.
+export const watchScope = ({ store, stopScope, passScope, passFlag }) => {
+    if (store.getState().scope === stopScope) return Promise.resolve(false);
+    let prevTick = store.getState().newTick;
     return new Promise(resolve => {
         const unsubscribe = store.subscribe(() => {
-            const newState = store.getState();
-
-            if (newState.newTick === prevTick) return;
-            prevTick = newState.newTick;
-
-            if (newState.scope === passScope && newState[passFlag]) {
-                unsubscribe();
-                resolve(true);
-            }
-
-            if (newState.scope === stopScope) {
+            const state = store.getState();
+            if (state.scope === stopScope) {
                 unsubscribe();
                 resolve(false);
+                return;
+            }
+            if (state.newTick === undefined || state.newTick === prevTick) return;
+            prevTick = state.newTick;
+            if (state.scope === passScope && state[passFlag]) {
+                unsubscribe();
+                resolve(true);
             }
         });
     });
@@ -85,7 +79,7 @@ export default class TradeEngine extends Balance(Purchase(Sell(OpenContract(Prop
         this.options = options;
         this.startPromise = this.loginAndGetBalance(token);
 
-        if (!this.checkTicksPromiseExists()) this.watchTicks(symbol);
+        this.watchTicks(symbol).catch(error => this.$scope.observer.emit('Error', error));
     }
 
     start(tradeOptions) {

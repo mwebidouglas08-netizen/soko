@@ -92,6 +92,7 @@ const AutomatedPage = () => {
     const lastSignalAtRef = useRef(0);
     const signalRef = useRef(new CardSignal());
     const [configError, setConfigError] = useState('');
+    const [cardMessage, setCardMessage] = useState<{ id: string; message: string } | null>(null);
 
     const { session, snap } = useHubSession(() => ({
         symbols: ['1HZ100V'],
@@ -117,7 +118,12 @@ const AutomatedPage = () => {
     // A risk stop or account change can stop the shared session without a
     // card-button click; do not leave that card displaying a running state.
     useEffect(() => {
-        if (!snap.running) setRunningId(null);
+        if (!snap.running) {
+            if (runningIdRef.current && snap.lastMessage) {
+                setCardMessage({ id: runningIdRef.current, message: snap.lastMessage });
+            }
+            setRunningId(null);
+        }
     }, [snap.running]);
 
     useEffect(() => {
@@ -144,7 +150,9 @@ const AutomatedPage = () => {
         if (runningIdRef.current === id && Object.keys(patch).some(key => key !== 'pinned')) {
             runningIdRef.current = null;
             setRunningId(null);
-            session.stop('Settings changed. Review them and restart the bot.');
+            const message = 'Settings changed. Review them and restart the bot.';
+            setCardMessage({ id, message });
+            session.stop(message);
         }
         setCards(prev => prev.map(c => (c.id === id ? { ...c, ...patch } : c)));
     };
@@ -161,10 +169,13 @@ const AutomatedPage = () => {
             !Number.isInteger(card.pred) || card.pred < 0 || card.pred > 9 || !Number.isInteger(card.barrier) || card.barrier < 0 || card.barrier > 9) {
             runningIdRef.current = null;
             setRunningId(null);
-            setConfigError('Enter valid settings and a positive stop loss at least as large as the stake.');
+            const message = 'Enter valid settings and a positive stop loss at least as large as the stake.';
+            setConfigError(message);
+            setCardMessage({ id: card.id, message });
             return;
         }
         setConfigError('');
+        setCardMessage(null);
         session.updateOptions({
             symbols: [card.market],
             stake: card.stake,
@@ -174,11 +185,15 @@ const AutomatedPage = () => {
             takeProfit: card.takeProfit,
         });
         runningIdRef.current = card.id;
-        if (!session.start()) runningIdRef.current = null;
+        if (!session.start()) {
+            runningIdRef.current = null;
+            setCardMessage({ id: card.id, message: session.getSnapshot().lastMessage || 'Unable to start.' });
+        }
         setRunningId(runningIdRef.current);
     };
 
     const stopCard = () => {
+        if (runningIdRef.current) setCardMessage({ id: runningIdRef.current, message: 'Bot stopped by user' });
         runningIdRef.current = null;
         setRunningId(null);
         session.stop();
@@ -333,7 +348,7 @@ const AutomatedPage = () => {
         const sampleSize = snap.digits[card.market]?.length || 0;
         const required = card.id === 'eo-digits' || card.id === 'ou-digits' ? card.n : WINDOWS;
         const signalFresh = Date.now() - lastSignalAtRef.current < 4000;
-        let text = 'Not running';
+        let text = cardMessage?.id === card.id ? `Not running: ${cardMessage.message}` : 'Not running';
         if (running) {
             if (snap.marketStatus === 'disconnected') text = `Market data disconnected: ${snap.marketError || 'reconnecting'}`;
             else if (snap.marketStatus === 'unavailable') text = `Market unavailable: ${snap.marketError || 'no data'}`;

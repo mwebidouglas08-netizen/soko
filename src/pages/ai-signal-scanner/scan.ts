@@ -113,6 +113,6 @@ export const workspaceMatchesCandidate = (blocks: any[], candidate: Candidate): 
     const purchases = blocks.filter(b => b.type === 'apollo_purchase');
     return !!market && !!type && market.getFieldValue('MARKET_LIST') === candidate.market &&
         market.getFieldValue('SUBMARKET_LIST') === candidate.submarket && market.getFieldValue('SYMBOL_LIST') === candidate.symbol &&
-        type.getFieldValue('TRADETYPE_LIST') === expectedType && purchases.length === 2 &&
+        type.getFieldValue('TRADETYPE_LIST') === expectedType && purchases.length === (candidate.profile.category === 'over_under' ? 2 : 1) &&
         purchases.every(b => b.getFieldValue('PURCHASE_LIST') === candidate.profile.contractType);
 };

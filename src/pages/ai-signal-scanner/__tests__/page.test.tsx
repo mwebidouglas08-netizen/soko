@@ -69,6 +69,14 @@ describe('Signal AI scan and launch', () => {
         await waitFor(() => expect(mockRun).toHaveBeenCalledTimes(1));
         expect((request as jest.Mock).mock.calls.filter(([p]) => p.contracts_for)).toHaveLength(2);
     });
+    it('rejects a starting stake larger than the stop-loss budget before launch', async () => {
+        await scanAndOpen();
+        fireEvent.change(screen.getByLabelText('Stake'), { target: { value: '10' } });
+        fireEvent.change(screen.getByLabelText('Stop Loss'), { target: { value: '5' } });
+        fireEvent.click(screen.getByRole('button', { name: 'Launch Bot' }));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Stake cannot exceed');
+        expect(mockRun).not.toHaveBeenCalled();
+    });
     it('does not start if Blockly falls back to a different market', async () => {
         (window as any).Blockly.derivWorkspace.getAllBlocks = () => blocks('wrong');
         await scanAndOpen();
